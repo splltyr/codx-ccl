@@ -4,12 +4,11 @@ import {
   VolumeX, 
   Menu, 
   X, 
-  Lock,
-  Terminal
+  Lock
 } from 'lucide-react';
 import { cyberAudio } from '../utils/audioSynth';
 
-export default function Navbar({ onOpenAdmin, onOpenTerminal, onOpenJoinModal }) {
+export default function Navbar({ onOpenAdmin, onOpenJoinModal }) {
   const [isScrolled, setIsScrolled] = useState(false);
   const [isAudioActive, setIsAudioActive] = useState(false);
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
@@ -48,10 +47,10 @@ export default function Navbar({ onOpenAdmin, onOpenTerminal, onOpenJoinModal })
   const navLinks = [
     { id: 'hero', label: 'Home' },
     { id: 'about', label: 'About' },
-    { id: 'tracks', label: 'Tracks' },
-    { id: 'pfp-forge', label: 'PFP Generator' },
-    { id: 'council', label: 'Leadership' },
-    { id: 'contact', label: 'Apply' },
+    { id: 'tracks', label: 'Programs' },
+    { id: 'pfp-forge', label: 'PFP Frame' },
+    { id: 'council', label: 'Officers' },
+    { id: 'contact', label: 'Join Us' },
   ];
 
   const scrollTo = (id) => {
@@ -126,43 +125,31 @@ export default function Navbar({ onOpenAdmin, onOpenTerminal, onOpenJoinModal })
             {/* audio toggle */}
             <button
               onClick={handleAudioToggle}
-              aria-label={isAudioActive ? 'Mute procedural ambient soundscape' : 'Activate procedural ambient soundscape'}
-              className="min-h-[44px] min-w-[44px] px-3 rounded-xl bg-white/[0.03] border border-white/10 hover:border-[#FFD700]/40 text-slate-300 hover:text-white transition-all text-xs font-mono flex items-center justify-center gap-2"
+              aria-label={isAudioActive ? 'Mute ambient sound' : 'Turn on ambient sound'}
+              className="min-h-[44px] min-w-[44px] px-3 rounded-xl bg-white/[0.03] border border-white/10 hover:border-[#FFD700]/40 text-slate-300 hover:text-white transition-all text-xs font-mono flex items-center justify-center gap-2 cursor-pointer"
             >
               {isAudioActive ? (
                 <>
                   <Volume2 className="w-4 h-4 text-[#FFD700] animate-pulse" aria-hidden="true" />
-                  <span className="text-[11px] text-[#FFD700] hidden lg:inline">SYNTH ON</span>
+                  <span className="text-[11px] text-[#FFD700] hidden lg:inline">SOUND ON</span>
                 </>
               ) : (
                 <>
                   <VolumeX className="w-4 h-4 text-slate-400" aria-hidden="true" />
-                  <span className="text-[11px] text-slate-400 hidden lg:inline">AUDIO OFF</span>
+                  <span className="text-[11px] text-slate-400 hidden lg:inline">SOUND OFF</span>
                 </>
               )}
             </button>
 
-            {/* terminal button */}
-            <button
-              onClick={() => {
-                cyberAudio.playClick();
-                if (onOpenTerminal) onOpenTerminal();
-              }}
-              aria-label="Toggle codx bash terminal"
-              className="min-h-[44px] px-3 rounded-xl bg-white/[0.03] border border-[#FFD700]/30 hover:border-[#FFD700] text-slate-300 hover:text-white transition-all text-xs font-mono flex items-center justify-center gap-1.5 shadow-[0_0_15px_rgba(255,215,0,0.1)]"
-            >
-              <Terminal className="w-3.5 h-3.5 text-[#FFD700]" aria-hidden="true" />
-              <span className="inline text-[11px] text-[#FFD700] font-semibold">codx bash</span>
-            </button>
-
-            {/* admin lock button (shortcut: Ctrl+Shift+A) */}
+            {/* officer admin login button */}
             <button
               onClick={() => {
                 cyberAudio.playClick();
                 onOpenAdmin();
               }}
-              aria-label="Open Council Admin Portal (HotKey: Ctrl+Shift+A)"
-              className="min-h-[44px] min-w-[44px] rounded-xl bg-white/[0.03] border border-white/10 hover:border-[#FFD700]/40 text-slate-400 hover:text-[#FFD700] transition-all flex items-center justify-center"
+              aria-label="Officer Admin Portal"
+              title="Officer Admin Portal"
+              className="min-h-[44px] min-w-[44px] rounded-xl bg-white/[0.03] border border-white/10 hover:border-[#FFD700]/40 text-slate-400 hover:text-[#FFD700] transition-all flex items-center justify-center cursor-pointer"
             >
               <Lock className="w-4 h-4" aria-hidden="true" />
             </button>
@@ -173,7 +160,7 @@ export default function Navbar({ onOpenAdmin, onOpenTerminal, onOpenJoinModal })
                 cyberAudio.playClick();
                 onOpenJoinModal();
               }}
-              className="min-h-[44px] px-5 py-2.5 rounded-xl btn-primary-purple text-white font-mono text-xs font-bold tracking-wider transition-all active:scale-[0.98]"
+              className="min-h-[44px] px-5 py-2.5 rounded-xl btn-primary-purple text-white font-mono text-xs font-bold tracking-wider transition-all active:scale-[0.98] cursor-pointer"
             >
               JOIN CODX
             </button>
@@ -181,16 +168,6 @@ export default function Navbar({ onOpenAdmin, onOpenTerminal, onOpenJoinModal })
 
           {/* mobile menu toggle */}
           <div className="flex md:hidden items-center gap-2">
-            <button
-              onClick={() => {
-                cyberAudio.playClick();
-                if (onOpenTerminal) onOpenTerminal();
-              }}
-              aria-label="Open codx bash terminal"
-              className="w-11 h-11 rounded-xl bg-white/[0.03] border border-[#FFD700]/30 text-[#FFD700] flex items-center justify-center"
-            >
-              <Terminal className="w-4 h-4" aria-hidden="true" />
-            </button>
             <button
               onClick={handleAudioToggle}
               aria-label={isAudioActive ? 'Mute ambient sound' : 'Turn on ambient sound'}
@@ -228,25 +205,10 @@ export default function Navbar({ onOpenAdmin, onOpenTerminal, onOpenJoinModal })
                 aria-current={isActive ? 'page' : undefined}
               >
                 <span>{link.label}</span>
-                {isActive && (
-                  <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-[#FF7A00]/20 text-[#FFD700] border border-[#FFD700]/30 font-bold">
-                    ACTIVE
-                  </span>
-                )}
               </button>
             );
           })}
           <div className="pt-3 border-t border-white/[0.08] flex flex-col gap-2">
-            <button
-              onClick={() => {
-                setIsMobileMenuOpen(false);
-                if (onOpenTerminal) onOpenTerminal();
-              }}
-              className="w-full min-h-[44px] rounded-xl bg-white/[0.05] border border-[#FFD700]/30 font-mono text-xs font-bold text-[#FFD700] flex items-center justify-center gap-2"
-            >
-              <Terminal className="w-4 h-4" />
-              <span>codx bash terminal</span>
-            </button>
             <button
               onClick={() => {
                 setIsMobileMenuOpen(false);
@@ -255,6 +217,16 @@ export default function Navbar({ onOpenAdmin, onOpenTerminal, onOpenJoinModal })
               className="w-full min-h-[44px] rounded-xl btn-primary-purple font-mono text-xs font-bold text-white shadow-lg"
             >
               JOIN CODX
+            </button>
+            <button
+              onClick={() => {
+                setIsMobileMenuOpen(false);
+                onOpenAdmin();
+              }}
+              className="w-full min-h-[40px] rounded-xl bg-white/[0.03] border border-white/10 font-mono text-xs text-slate-300 hover:text-[#FFD700] flex items-center justify-center gap-2"
+            >
+              <Lock className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>Officer Portal</span>
             </button>
           </div>
         </div>

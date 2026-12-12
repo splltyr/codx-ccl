@@ -17,13 +17,13 @@ import {
 } from 'firebase/auth';
 
 const STORAGE_KEYS = {
-  ARTICLES: 'codx_test_v5_articles',
-  TEAM: 'codx_test_v5_team',
-  FRAMES: 'codx_test_v4_frames',
-  TRACKS: 'codx_test_v4_tracks',
-  APPLICATIONS: 'codx_test_v4_applications',
+  ARTICLES: 'codx_official_v1_articles',
+  TEAM: 'codx_official_v1_officers',
+  FRAMES: 'codx_official_v1_frames',
+  TRACKS: 'codx_official_v1_committees',
+  APPLICATIONS: 'codx_official_v1_applications',
   CONFIG: 'codx_firebase_config_v2',
-  ADMIN_SESSION: 'codx_admin_session_v2'
+  ADMIN_SESSION: 'codx_official_v1_admin_session'
 };
 
 // default cloud config for CODX Firebase project
@@ -37,45 +37,57 @@ const DEFAULT_FIREBASE_CONFIG = {
   measurementId: "G-1B9Y3597F6"
 };
 
-// committees / tracks for the join form
+// official CODX committees for the membership application form
 const INITIAL_TRACKS = [
   {
-    id: 'track-1',
-    name: 'Systems & Cloud Infrastructure',
-    description: 'Backend microservices, distributed architectures, APIs, and cloud deployments'
+    id: 'comm-ccl',
+    name: 'Committee of Codes and Languages (CCL)',
+    description: 'Software engineering, programming workshops, web & application development, and technical projects'
   },
   {
-    id: 'track-2',
-    name: 'Intelligent Systems & Neural AI',
-    description: 'Autonomous software agents, machine learning pipelines, and local AI'
+    id: 'comm-cmd',
+    name: 'Creatives on Media and Designs (CMD)',
+    description: 'Visual branding, UI/UX design, digital graphics, and official publication materials'
   },
   {
-    id: 'track-3',
-    name: 'Creative Tech & Sensory UI/UX',
-    description: 'Interactive web apps, Web Audio procedural engines, and Canvas 2D graphics'
+    id: 'comm-dmc',
+    name: 'Documentation and Media Coverage (DMC)',
+    description: 'Event photography, videography, media production, and campus event coverage'
   },
   {
-    id: 'track-4',
-    name: 'Cyber Defense & Security',
-    description: 'Web security auditing, vulnerability assessments, and defense protocols'
+    id: 'comm-smc',
+    name: 'Social Media Committee (SMC)',
+    description: 'Digital content strategy, community engagement, and social media communications'
+  },
+  {
+    id: 'comm-prea',
+    name: 'Public Relations and External Affairs (PREA)',
+    description: 'External partnerships, organization linkages, sponsorships, and campus outreach'
+  },
+  {
+    id: 'comm-spc',
+    name: 'Secretariat and Programs Committee (SPC)',
+    description: 'Event program design, official correspondence, documentation, and assembly coordination'
+  },
+  {
+    id: 'comm-logitech',
+    name: 'Logitech (Logistics & Technical)',
+    description: 'Event logistics, venue technical setups, hardware, and audiovisual operations'
+  },
+  {
+    id: 'comm-hrc',
+    name: 'Human Resources Committee (HRC)',
+    description: 'Member onboarding, officer welfare, community culture, and internal engagement'
+  },
+  {
+    id: 'comm-general',
+    name: 'General Membership',
+    description: 'Join CODX assemblies, workshops, hackathons, and collaborative peer-learning sessions'
   }
 ];
 
-// applicant data
-const INITIAL_APPLICATIONS = [
-  {
-    id: 'app-1',
-    fullName: 'Juan dela Cruz',
-    email: 'juan.delacruz@feudiliman.edu.ph',
-    nickname: 'Juan',
-    discord: '@juandc',
-    year: 'Sophomore (2nd Year)',
-    track: 'Systems & Cloud Infrastructure',
-    interest: 'Excited to build full-stack web applications and cloud microservices with CODX fellow Tamaraws.',
-    status: 'pending',
-    createdAt: new Date().toISOString()
-  }
-];
+// clean production applications list (no dummy test entries)
+const INITIAL_APPLICATIONS = [];
 
 // preset frames for the avatar generator
 const INITIAL_FRAMES = [
@@ -220,371 +232,494 @@ const INITIAL_ARTICLES = [
   }
 ];
 
-// Complete Member Directory & Leadership Roster
+// Official CODX Masterlist of Officers (Collective of Digital Xplorers - FEU Diliman)
 const INITIAL_TEAM = [
+  // --- EXECUTIVE BOARD (7 Active) ---
   {
-    id: 'member-1',
-    name: 'John Paul',
-    role: 'Group Creator & Founder',
-    division: 'CODX Executive Leadership',
-    badge: 'GROUP CREATOR',
-    bio: 'Founder and group creator of CODX (2nd Generation of APD) at FEU Diliman.',
+    id: 'officer-1',
+    name: 'Richmond A. Mones',
+    role: 'President',
+    division: 'Executive Board',
+    badge: 'PRESIDENT',
+    category: 'EXEC',
+    course: 'BSIT-WMA',
+    year: '2nd Year',
+    courseYear: 'BSIT-WMA • 2nd Year',
+    bio: 'President of the Collective of Digital Xplorers (CODX) at FEU Diliman.',
     github: '',
     linkedin: '',
     facebook: '',
     website: '',
     avatar: null,
-    tags: ['Founder', 'Leadership', 'CODX']
+    tags: ['Executive Board', 'President', 'BSIT-WMA']
   },
   {
-    id: 'member-2',
-    name: 'Falqueza Lindbergh',
-    role: 'Council Administrator',
-    division: 'CODX Executive Administration',
-    badge: 'ADMIN',
-    bio: 'Executive administrator guiding technical operations and student community governance at CODX.',
+    id: 'officer-2',
+    name: 'Lindbergh E. Falqueza II',
+    role: 'Vice President - IT',
+    division: 'Executive Board',
+    badge: 'EXEC BOARD',
+    category: 'EXEC',
+    course: 'BSIT-CST',
+    year: '3rd Year',
+    courseYear: 'BSIT-CST • 3rd Year',
+    bio: 'Vice President for Information Technology of CODX at FEU Diliman.',
     github: '',
     linkedin: '',
     facebook: '',
     website: '',
     avatar: null,
-    tags: ['Admin', 'Operations', 'CODX']
+    tags: ['Executive Board', 'VP-IT', 'BSIT-CST']
   },
   {
-    id: 'member-3',
-    name: 'Paul Ladera',
-    role: 'Council Administrator',
-    division: 'CODX Executive Administration',
-    badge: 'ADMIN',
-    bio: 'Executive administrator overseeing engineering standards, infrastructure, and member coordination.',
+    id: 'officer-3',
+    name: 'Paul V. Ladera',
+    role: 'Vice President - CS',
+    division: 'Executive Board',
+    badge: 'EXEC BOARD',
+    category: 'EXEC',
+    course: 'BSCS-SE',
+    year: '2nd Year',
+    courseYear: 'BSCS-SE • 2nd Year',
+    bio: 'Vice President for Computer Science of CODX at FEU Diliman.',
     github: '',
     linkedin: '',
     facebook: '',
     website: '',
     avatar: null,
-    tags: ['Admin', 'Systems', 'CODX']
+    tags: ['Executive Board', 'VP-CS', 'BSCS-SE']
   },
   {
-    id: 'member-4',
-    name: 'Richmond Mones',
-    role: 'Council Administrator',
-    division: 'CODX Executive Administration',
-    badge: 'ADMIN',
-    bio: 'Executive administrator supporting organizational initiatives, technical tracks, and events.',
+    id: 'officer-4',
+    name: 'Luigi Matteo Sandino S. Bautista',
+    role: 'Vice President - Externals',
+    division: 'Executive Board',
+    badge: 'EXEC BOARD',
+    category: 'EXEC',
+    course: 'BSIT-AGD',
+    year: '2nd Year',
+    courseYear: 'BSIT-AGD • 2nd Year',
+    bio: 'Vice President for External Affairs of CODX at FEU Diliman.',
     github: '',
     linkedin: '',
     facebook: '',
     website: '',
     avatar: null,
-    tags: ['Admin', 'Community', 'CODX']
+    tags: ['Executive Board', 'VP-Externals', 'BSIT-AGD']
   },
   {
-    id: 'member-5',
-    name: 'Aldous Ali',
-    role: 'Member',
-    division: 'College of Computer Studies',
-    badge: 'MEMBER',
-    bio: 'Student member of the CODX engineering and technology collective at FEU Diliman.',
+    id: 'officer-5',
+    name: 'John Paul Osias',
+    role: 'Vice President - Marketing',
+    division: 'Executive Board',
+    badge: 'EXEC BOARD',
+    category: 'EXEC',
+    course: 'BSIT-WMA',
+    year: '4th Year',
+    courseYear: 'BSIT-WMA • 4th Year',
+    bio: 'Vice President for Marketing of CODX at FEU Diliman.',
     github: '',
     linkedin: '',
     facebook: '',
     website: '',
     avatar: null,
-    tags: ['Member', 'CCS', 'CODX']
+    tags: ['Executive Board', 'VP-Marketing', 'BSIT-WMA']
   },
   {
-    id: 'member-6',
-    name: 'Avery Tolentino',
-    role: 'Member',
-    division: 'College of Computer Studies',
-    badge: 'MEMBER',
-    bio: 'Student member of the CODX engineering and technology collective at FEU Diliman.',
+    id: 'officer-6',
+    name: 'Giulia Margaux Villanueva',
+    role: 'Vice President - Finance',
+    division: 'Executive Board',
+    badge: 'EXEC BOARD',
+    category: 'EXEC',
+    course: 'BSIT-AGD',
+    year: '3rd Year',
+    courseYear: 'BSIT-AGD • 3rd Year',
+    bio: 'Vice President for Finance of CODX at FEU Diliman.',
     github: '',
     linkedin: '',
     facebook: '',
     website: '',
     avatar: null,
-    tags: ['Member', 'CCS', 'CODX']
+    tags: ['Executive Board', 'VP-Finance', 'BSIT-AGD']
   },
   {
-    id: 'member-7',
-    name: 'Benedict Navarro',
-    role: 'Member',
-    division: 'College of Computer Studies',
-    badge: 'MEMBER',
-    bio: 'Student member of the CODX engineering and technology collective at FEU Diliman.',
+    id: 'officer-7',
+    name: 'Aldous Irvin D. Ali',
+    role: 'Secretary',
+    division: 'Executive Board',
+    badge: 'EXEC BOARD',
+    category: 'EXEC',
+    course: 'BSIT-CST',
+    year: '2nd Year',
+    courseYear: 'BSIT-CST • 2nd Year',
+    bio: 'Executive Secretary of CODX at FEU Diliman.',
     github: '',
     linkedin: '',
     facebook: '',
     website: '',
     avatar: null,
-    tags: ['Member', 'CCS', 'CODX']
+    tags: ['Executive Board', 'Secretary', 'BSIT-CST']
+  },
+
+  // --- DIRECTORS (3 Active) ---
+  {
+    id: 'officer-8',
+    name: 'Benedict P. Navarro',
+    role: 'Director for DMC',
+    division: 'Documentation and Media Coverage',
+    badge: 'DIRECTOR',
+    category: 'DIRECTOR',
+    course: 'BSIT-WMA',
+    year: '2nd Year',
+    courseYear: 'BSIT-WMA • 2nd Year',
+    bio: 'Director for Documentation and Media Coverage (DMC) at CODX FEU Diliman.',
+    github: '',
+    linkedin: '',
+    facebook: '',
+    website: '',
+    avatar: null,
+    tags: ['Directors', 'DMC', 'BSIT-WMA']
   },
   {
-    id: 'member-8',
-    name: 'Giulia Villanueva',
-    role: 'Member',
-    division: 'College of Computer Studies',
-    badge: 'MEMBER',
-    bio: 'Student member of the CODX engineering and technology collective at FEU Diliman.',
+    id: 'officer-9',
+    name: 'Miyaka Maxene S. Porlares',
+    role: 'Director for CMD',
+    division: 'Creatives on Media and Designs',
+    badge: 'DIRECTOR',
+    category: 'DIRECTOR',
+    course: 'BSIT-WMA',
+    year: '1st Year',
+    courseYear: 'BSIT-WMA • 1st Year',
+    bio: 'Director for Creatives on Media and Designs (CMD) at CODX FEU Diliman.',
     github: '',
     linkedin: '',
     facebook: '',
     website: '',
     avatar: null,
-    tags: ['Member', 'CCS', 'CODX']
+    tags: ['Directors', 'CMD', 'BSIT-WMA']
   },
   {
-    id: 'member-9',
-    name: 'Jao Baria',
-    role: 'Member',
-    division: 'College of Computer Studies',
-    badge: 'MEMBER',
-    bio: 'Student member of the CODX engineering and technology collective at FEU Diliman.',
+    id: 'officer-10',
+    name: 'Tyrone T. Saplala',
+    role: 'Director for CCL',
+    division: 'Committee of Codes and Languages',
+    badge: 'DIRECTOR',
+    category: 'DIRECTOR',
+    course: 'BSCS-SE',
+    year: '1st Year',
+    courseYear: 'BSCS-SE • 1st Year',
+    bio: 'Director for the Committee of Codes and Languages (CCL) at CODX FEU Diliman.',
     github: '',
     linkedin: '',
     facebook: '',
     website: '',
     avatar: null,
-    tags: ['Member', 'CCS', 'CODX']
+    tags: ['Directors', 'CCL', 'BSCS-SE']
+  },
+
+  // --- SOCIAL MEDIA COMMITTEE (2 Active) ---
+  {
+    id: 'officer-11',
+    name: 'Samantha Nicole M. Banagan',
+    role: 'SMC Rookie',
+    division: 'Social Media Committee',
+    badge: 'SMC',
+    category: 'COMMITTEE',
+    course: 'BSIT-WMA',
+    year: '1st Year',
+    courseYear: 'BSIT-WMA • 1st Year',
+    bio: 'Social Media Committee officer at CODX FEU Diliman.',
+    github: '',
+    linkedin: '',
+    facebook: '',
+    website: '',
+    avatar: null,
+    tags: ['SMC', 'Social Media', 'BSIT-WMA']
   },
   {
-    id: 'member-10',
-    name: 'Joshua Cruz',
-    role: 'Member',
-    division: 'College of Computer Studies',
-    badge: 'MEMBER',
-    bio: 'Student member of the CODX engineering and technology collective at FEU Diliman.',
+    id: 'officer-12',
+    name: 'Mikaella Angelic S. Delos Santos',
+    role: 'SMC Rookie',
+    division: 'Social Media Committee',
+    badge: 'SMC',
+    category: 'COMMITTEE',
+    course: 'BSIT-WMA',
+    year: '1st Year',
+    courseYear: 'BSIT-WMA • 1st Year',
+    bio: 'Social Media Committee officer at CODX FEU Diliman.',
     github: '',
     linkedin: '',
     facebook: '',
     website: '',
     avatar: null,
-    tags: ['Member', 'CCS', 'CODX']
+    tags: ['SMC', 'Social Media', 'BSIT-WMA']
+  },
+
+  // --- PUBLIC RELATIONS AND EXTERNAL AFFAIRS (2 Active) ---
+  {
+    id: 'officer-13',
+    name: 'Michael Angelo Tagle',
+    role: 'PREA Rookie',
+    division: 'Public Relations and External Affairs',
+    badge: 'PREA',
+    category: 'COMMITTEE',
+    course: 'BSIT-AGD',
+    year: '2nd Year',
+    courseYear: 'BSIT-AGD • 2nd Year',
+    bio: 'Public Relations and External Affairs officer at CODX FEU Diliman.',
+    github: '',
+    linkedin: '',
+    facebook: '',
+    website: '',
+    avatar: null,
+    tags: ['PREA', 'External Affairs', 'BSIT-AGD']
   },
   {
-    id: 'member-11',
-    name: 'Karl Fernandez',
-    role: 'Member',
-    division: 'College of Computer Studies',
-    badge: 'MEMBER',
-    bio: 'Student member of the CODX engineering and technology collective at FEU Diliman.',
+    id: 'officer-14',
+    name: 'Ralph Jason B. Pascual',
+    role: 'PREA Rookie',
+    division: 'Public Relations and External Affairs',
+    badge: 'PREA',
+    category: 'COMMITTEE',
+    course: 'BSIT-WMA',
+    year: '1st Year',
+    courseYear: 'BSIT-WMA • 1st Year',
+    bio: 'Public Relations and External Affairs officer at CODX FEU Diliman.',
     github: '',
     linkedin: '',
     facebook: '',
     website: '',
     avatar: null,
-    tags: ['Member', 'CCS', 'CODX']
+    tags: ['PREA', 'External Affairs', 'BSIT-WMA']
+  },
+
+  // --- DOCUMENTATION AND MEDIA COVERAGE (3 Active) ---
+  {
+    id: 'officer-15',
+    name: 'Darryl Jhim L. Francisco',
+    role: 'DMC Senior',
+    division: 'Documentation and Media Coverage',
+    badge: 'DMC',
+    category: 'COMMITTEE',
+    course: 'BSIT-WMA',
+    year: '4th Year',
+    courseYear: 'BSIT-WMA • 4th Year',
+    bio: 'Documentation and Media Coverage Senior officer at CODX FEU Diliman.',
+    github: '',
+    linkedin: '',
+    facebook: '',
+    website: '',
+    avatar: null,
+    tags: ['DMC', 'Media Coverage', 'BSIT-WMA']
   },
   {
-    id: 'member-12',
-    name: 'Ken Jay',
-    role: 'Member',
-    division: 'College of Computer Studies',
-    badge: 'MEMBER',
-    bio: 'Student member of the CODX engineering and technology collective at FEU Diliman.',
+    id: 'officer-16',
+    name: 'Lariza Chiles I. Mamon',
+    role: 'DMC Junior',
+    division: 'Documentation and Media Coverage',
+    badge: 'DMC',
+    category: 'COMMITTEE',
+    course: 'BSIT-AGD',
+    year: '2nd Year',
+    courseYear: 'BSIT-AGD • 2nd Year',
+    bio: 'Documentation and Media Coverage Junior officer at CODX FEU Diliman.',
     github: '',
     linkedin: '',
     facebook: '',
     website: '',
     avatar: null,
-    tags: ['Member', 'CCS', 'CODX']
+    tags: ['DMC', 'Media Coverage', 'BSIT-AGD']
   },
   {
-    id: 'member-13',
-    name: 'Lariza Chiles Mamon',
-    role: 'Member',
-    division: 'College of Computer Studies',
-    badge: 'MEMBER',
-    bio: 'Student member of the CODX engineering and technology collective at FEU Diliman.',
+    id: 'officer-17',
+    name: 'Stephanie C. Estal',
+    role: 'DMC Rookie',
+    division: 'Documentation and Media Coverage',
+    badge: 'DMC',
+    category: 'COMMITTEE',
+    course: 'BSIT-CST',
+    year: '1st Year',
+    courseYear: 'BSIT-CST • 1st Year',
+    bio: 'Documentation and Media Coverage officer at CODX FEU Diliman.',
     github: '',
     linkedin: '',
     facebook: '',
     website: '',
     avatar: null,
-    tags: ['Member', 'CCS', 'CODX']
+    tags: ['DMC', 'Media Coverage', 'BSIT-CST']
+  },
+
+  // --- COMMITTEE OF CODES AND LANGUAGES (1 Active) ---
+  {
+    id: 'officer-18',
+    name: 'Joshua Benedict V. Cruz',
+    role: 'CCL Junior',
+    division: 'Committee of Codes and Languages',
+    badge: 'CCL',
+    category: 'COMMITTEE',
+    course: 'BSIT-WMA',
+    year: '2nd Year',
+    courseYear: 'BSIT-WMA • 2nd Year',
+    bio: 'Committee of Codes and Languages Junior officer at CODX FEU Diliman.',
+    github: '',
+    linkedin: '',
+    facebook: '',
+    website: '',
+    avatar: null,
+    tags: ['CCL', 'Codes & Languages', 'BSIT-WMA']
+  },
+
+  // --- CREATIVES ON MEDIA AND DESIGNS (3 Active) ---
+  {
+    id: 'officer-19',
+    name: 'Janaya Keinisha L. Nisperos',
+    role: 'CMD Junior',
+    division: 'Creatives on Media and Designs',
+    badge: 'CMD',
+    category: 'COMMITTEE',
+    course: 'BSIT-WMA',
+    year: '2nd Year',
+    courseYear: 'BSIT-WMA • 2nd Year',
+    bio: 'Creatives on Media and Designs Junior officer at CODX FEU Diliman.',
+    github: '',
+    linkedin: '',
+    facebook: '',
+    website: '',
+    avatar: null,
+    tags: ['CMD', 'Creatives', 'BSIT-WMA']
   },
   {
-    id: 'member-14',
-    name: 'Lim Francisco',
-    role: 'Member',
-    division: 'College of Computer Studies',
-    badge: 'MEMBER',
-    bio: 'Student member of the CODX engineering and technology collective at FEU Diliman.',
+    id: 'officer-20',
+    name: 'Avery Neliel H. Tolentino',
+    role: 'CMD Rookie',
+    division: 'Creatives on Media and Designs',
+    badge: 'CMD',
+    category: 'COMMITTEE',
+    course: 'BSCS-SE',
+    year: '1st Year',
+    courseYear: 'BSCS-SE • 1st Year',
+    bio: 'Creatives on Media and Designs officer at CODX FEU Diliman.',
     github: '',
     linkedin: '',
     facebook: '',
     website: '',
     avatar: null,
-    tags: ['Member', 'CCS', 'CODX']
+    tags: ['CMD', 'Creatives', 'BSCS-SE']
   },
   {
-    id: 'member-15',
-    name: 'Luigi Bautista',
-    role: 'Member',
-    division: 'College of Computer Studies',
-    badge: 'MEMBER',
-    bio: 'Student member of the CODX engineering and technology collective at FEU Diliman.',
+    id: 'officer-21',
+    name: 'Zoe Joy M. Reloj',
+    role: 'CMD Rookie',
+    division: 'Creatives on Media and Designs',
+    badge: 'CMD',
+    category: 'COMMITTEE',
+    course: 'BSIT-WMA',
+    year: '2nd Year',
+    courseYear: 'BSIT-WMA • 2nd Year',
+    bio: 'Creatives on Media and Designs officer at CODX FEU Diliman.',
     github: '',
     linkedin: '',
     facebook: '',
     website: '',
     avatar: null,
-    tags: ['Member', 'CCS', 'CODX']
+    tags: ['CMD', 'Creatives', 'BSIT-WMA']
+  },
+
+  // --- SECRETARIAT AND PROGRAMS COMMITTEE (2 Active) ---
+  {
+    id: 'officer-22',
+    name: 'Reneanne Claire O. Guilas',
+    role: 'SPC Senior',
+    division: 'Secretariat and Programs Committee',
+    badge: 'SPC',
+    category: 'COMMITTEE',
+    course: 'BSIT-WMA',
+    year: '4th Year',
+    courseYear: 'BSIT-WMA • 4th Year',
+    bio: 'Secretariat and Programs Committee Senior officer at CODX FEU Diliman.',
+    github: '',
+    linkedin: '',
+    facebook: '',
+    website: '',
+    avatar: null,
+    tags: ['SPC', 'Secretariat & Programs', 'BSIT-WMA']
   },
   {
-    id: 'member-16',
-    name: 'Michael Angelo Tangle',
-    role: 'Member',
-    division: 'College of Computer Studies',
-    badge: 'MEMBER',
-    bio: 'Student member of the CODX engineering and technology collective at FEU Diliman.',
+    id: 'officer-23',
+    name: 'Jon Yusef O. Baria',
+    role: 'SPC Rookie',
+    division: 'Secretariat and Programs Committee',
+    badge: 'SPC',
+    category: 'COMMITTEE',
+    course: 'BSIT-CST',
+    year: '1st Year',
+    courseYear: 'BSIT-CST • 1st Year',
+    bio: 'Secretariat and Programs Committee officer at CODX FEU Diliman.',
     github: '',
     linkedin: '',
     facebook: '',
     website: '',
     avatar: null,
-    tags: ['Member', 'CCS', 'CODX']
+    tags: ['SPC', 'Secretariat & Programs', 'BSIT-CST']
+  },
+
+  // --- LOGITECH (2 Active) ---
+  {
+    id: 'officer-24',
+    name: 'Tay Shaun Russ Tiria',
+    role: 'Logitech Junior',
+    division: 'Logitech Committee',
+    badge: 'LOGITECH',
+    category: 'COMMITTEE',
+    course: 'BSIT-WMA',
+    year: '2nd Year',
+    courseYear: 'BSIT-WMA • 2nd Year',
+    bio: 'Logitech Committee Junior officer at CODX FEU Diliman.',
+    github: '',
+    linkedin: '',
+    facebook: '',
+    website: '',
+    avatar: null,
+    tags: ['Logitech', 'Logistics & Tech', 'BSIT-WMA']
   },
   {
-    id: 'member-17',
-    name: 'Mikaella Delos Santos',
-    role: 'Member',
-    division: 'College of Computer Studies',
-    badge: 'MEMBER',
-    bio: 'Student member of the CODX engineering and technology collective at FEU Diliman.',
+    id: 'officer-25',
+    name: 'Anthony J. Mendoza',
+    role: 'Logitech Rookie',
+    division: 'Logitech Committee',
+    badge: 'LOGITECH',
+    category: 'COMMITTEE',
+    course: 'BSCS-SE',
+    year: '1st Year',
+    courseYear: 'BSCS-SE • 1st Year',
+    bio: 'Logitech Committee officer at CODX FEU Diliman.',
     github: '',
     linkedin: '',
     facebook: '',
     website: '',
     avatar: null,
-    tags: ['Member', 'CCS', 'CODX']
+    tags: ['Logitech', 'Logistics & Tech', 'BSCS-SE']
   },
+
+  // --- HUMAN RESOURCES COMMITTEE (1 Active) ---
   {
-    id: 'member-18',
-    name: 'Noni Mendoza',
-    role: 'Member',
-    division: 'College of Computer Studies',
-    badge: 'MEMBER',
-    bio: 'Student member of the CODX engineering and technology collective at FEU Diliman.',
+    id: 'officer-26',
+    name: 'Karl Anthony M. Fernandez',
+    role: 'HRC Rookie',
+    division: 'Human Resources Committee',
+    badge: 'HRC',
+    category: 'COMMITTEE',
+    course: 'BSCS-SE',
+    year: '2nd Year',
+    courseYear: 'BSCS-SE • 2nd Year',
+    bio: 'Human Resources Committee officer at CODX FEU Diliman.',
     github: '',
     linkedin: '',
     facebook: '',
     website: '',
     avatar: null,
-    tags: ['Member', 'CCS', 'CODX']
-  },
-  {
-    id: 'member-19',
-    name: 'Raphael Lysander Navarro',
-    role: 'Member',
-    division: 'College of Computer Studies',
-    badge: 'MEMBER',
-    bio: 'Student member of the CODX engineering and technology collective at FEU Diliman.',
-    github: '',
-    linkedin: '',
-    facebook: '',
-    website: '',
-    avatar: null,
-    tags: ['Member', 'CCS', 'CODX']
-  },
-  {
-    id: 'member-20',
-    name: 'Reneanne Guilas',
-    role: 'Member',
-    division: 'College of Computer Studies',
-    badge: 'MEMBER',
-    bio: 'Student member of the CODX engineering and technology collective at FEU Diliman.',
-    github: '',
-    linkedin: '',
-    facebook: '',
-    website: '',
-    avatar: null,
-    tags: ['Member', 'CCS', 'CODX']
-  },
-  {
-    id: 'member-21',
-    name: 'Samantha Nicole Banagan',
-    role: 'Member',
-    division: 'College of Computer Studies',
-    badge: 'MEMBER',
-    bio: 'Student member of the CODX engineering and technology collective at FEU Diliman.',
-    github: '',
-    linkedin: '',
-    facebook: '',
-    website: '',
-    avatar: null,
-    tags: ['Member', 'CCS', 'CODX']
-  },
-  {
-    id: 'member-22',
-    name: 'Shaun Tiria',
-    role: 'Member',
-    division: 'College of Computer Studies',
-    badge: 'MEMBER',
-    bio: 'Student member of the CODX engineering and technology collective at FEU Diliman.',
-    github: '',
-    linkedin: '',
-    facebook: '',
-    website: '',
-    avatar: null,
-    tags: ['Member', 'CCS', 'CODX']
-  },
-  {
-    id: 'member-23',
-    name: 'Stephanie Estal',
-    role: 'Member',
-    division: 'College of Computer Studies',
-    badge: 'MEMBER',
-    bio: 'Student member of the CODX engineering and technology collective at FEU Diliman.',
-    github: '',
-    linkedin: '',
-    facebook: '',
-    website: '',
-    avatar: null,
-    tags: ['Member', 'CCS', 'CODX']
-  },
-  {
-    id: 'member-24',
-    name: 'Tim Jamison',
-    role: 'Member',
-    division: 'College of Computer Studies',
-    badge: 'MEMBER',
-    bio: 'Student member of the CODX engineering and technology collective at FEU Diliman.',
-    github: '',
-    linkedin: '',
-    facebook: '',
-    website: '',
-    avatar: null,
-    tags: ['Member', 'CCS', 'CODX']
-  },
-  {
-    id: 'member-25',
-    name: 'Tyrone Saplala',
-    role: 'Member',
-    division: 'College of Computer Studies',
-    badge: 'MEMBER',
-    bio: 'Student member of the CODX engineering and technology collective at FEU Diliman.',
-    github: '',
-    linkedin: '',
-    facebook: '',
-    website: '',
-    avatar: null,
-    tags: ['Member', 'CCS', 'CODX']
-  },
-  {
-    id: 'member-26',
-    name: 'Zoe Joy Reloj',
-    role: 'Member',
-    division: 'College of Computer Studies',
-    badge: 'MEMBER',
-    bio: 'Student member of the CODX engineering and technology collective at FEU Diliman.',
-    github: '',
-    linkedin: '',
-    facebook: '',
-    website: '',
-    avatar: null,
-    tags: ['Member', 'CCS', 'CODX']
+    tags: ['HRC', 'Human Resources', 'BSCS-SE']
   }
 ];
 
@@ -676,24 +811,6 @@ class FirebaseDataService {
     } catch (e) {
       console.warn('Storage sync issue:', e);
     }
-  }
-
-  getFirebaseConfig() {
-    try {
-      const cfg = localStorage.getItem(STORAGE_KEYS.CONFIG);
-      return cfg ? JSON.parse(cfg) : null;
-    } catch {
-      return null;
-    }
-  }
-
-  saveFirebaseConfig(config) {
-    if (config) {
-      localStorage.setItem(STORAGE_KEYS.CONFIG, JSON.stringify(config));
-    } else {
-      localStorage.removeItem(STORAGE_KEYS.CONFIG);
-    }
-    this.init();
   }
 
   // frames
@@ -879,7 +996,7 @@ class FirebaseDataService {
 
     if (this.isFirebaseReady && this.db) {
       try {
-        const colRef = collection(this.db, 'team');
+        const colRef = collection(this.db, 'codx_officers');
         const unsub = onSnapshot(colRef, (snap) => {
           if (!snap.empty) {
             const items = snap.docs.map(d => ({ id: d.id, ...d.data() }));
@@ -921,7 +1038,7 @@ class FirebaseDataService {
     const newMember = { ...data, id: 'team-' + Date.now() };
     if (this.isFirebaseReady && this.db) {
       try {
-        const docRef = await addDoc(collection(this.db, 'team'), data);
+        const docRef = await addDoc(collection(this.db, 'codx_officers'), data);
         newMember.id = docRef.id;
       } catch (err) {
         console.warn('Add team member Firestore fallback:', err);
@@ -937,7 +1054,7 @@ class FirebaseDataService {
   async updateTeamMember(id, data) {
     if (this.isFirebaseReady && this.db) {
       try {
-        await updateDoc(doc(this.db, 'team', id), data);
+        await updateDoc(doc(this.db, 'codx_officers', id), data);
       } catch (err) {
         console.warn('Update team member Firestore fallback:', err);
       }
@@ -952,7 +1069,7 @@ class FirebaseDataService {
   async deleteTeamMember(id) {
     if (this.isFirebaseReady && this.db) {
       try {
-        await deleteDoc(doc(this.db, 'team', id));
+        await deleteDoc(doc(this.db, 'codx_officers', id));
       } catch (err) {
         console.warn('Delete team member Firestore fallback:', err);
       }
@@ -964,13 +1081,13 @@ class FirebaseDataService {
     return true;
   }
 
-  // student tracks
+  // student tracks / official committees
   subscribeTracks(callback) {
     this.listeners.tracks.push(callback);
 
     if (this.isFirebaseReady && this.db) {
       try {
-        const colRef = collection(this.db, 'tracks');
+        const colRef = collection(this.db, 'codx_committees');
         const unsub = onSnapshot(colRef, (snap) => {
           if (!snap.empty) {
             const items = snap.docs.map(d => ({ id: d.id, ...d.data() }));
@@ -1012,7 +1129,7 @@ class FirebaseDataService {
     const newTrack = { ...trackData, id: 'track-' + Date.now() };
     if (this.isFirebaseReady && this.db) {
       try {
-        const colRef = collection(this.db, 'tracks');
+        const colRef = collection(this.db, 'codx_committees');
         const docRef = await addDoc(colRef, trackData);
         newTrack.id = docRef.id;
       } catch (err) {
@@ -1029,7 +1146,7 @@ class FirebaseDataService {
   async updateTrack(id, data) {
     if (this.isFirebaseReady && this.db) {
       try {
-        await updateDoc(doc(this.db, 'tracks', id), data);
+        await updateDoc(doc(this.db, 'codx_committees', id), data);
       } catch (err) {
         console.warn('Update track Firestore fallback:', err);
       }
@@ -1044,7 +1161,7 @@ class FirebaseDataService {
   async deleteTrack(id) {
     if (this.isFirebaseReady && this.db) {
       try {
-        await deleteDoc(doc(this.db, 'tracks', id));
+        await deleteDoc(doc(this.db, 'codx_committees', id));
       } catch (err) {
         console.warn('Delete track Firestore fallback:', err);
       }
@@ -1159,37 +1276,39 @@ class FirebaseDataService {
   }
 
   // admin auth
-  async loginAdmin(email, password) {
-    if (this.isFirebaseReady && this.auth) {
+  async loginAdmin(username, password) {
+    const cleanUser = (username || '').trim();
+
+    if (cleanUser.toUpperCase() === 'CODXADMIN' && password === 'CODXthebest') {
+      const adminUser = {
+        username: 'CODXADMIN',
+        email: 'CODXADMIN',
+        uid: 'codx-admin-officer',
+        provider: 'codx-admin'
+      };
+      sessionStorage.setItem(STORAGE_KEYS.ADMIN_SESSION, JSON.stringify(adminUser));
+      return { success: true, user: adminUser };
+    }
+
+    if (cleanUser.includes('@') && this.isFirebaseReady && this.auth) {
       try {
-        const userCredential = await signInWithEmailAndPassword(this.auth, email, password);
+        const userCredential = await signInWithEmailAndPassword(this.auth, cleanUser, password);
         const adminUser = {
+          username: userCredential.user.email,
           email: userCredential.user.email,
           uid: userCredential.user.uid,
           provider: 'firebase'
         };
         sessionStorage.setItem(STORAGE_KEYS.ADMIN_SESSION, JSON.stringify(adminUser));
         return { success: true, user: adminUser };
-      } catch (err) {
-        console.warn('Firebase Auth fallback attempt:', err.message);
+      } catch {
+        // Fall through to standard auth error below
       }
     }
 
-    if ((email === 'admin@codx.dev' && password === 'codx2026!') || 
-        (email === 'feu@codx.dev' && password === 'codx2026!') ||
-        (password === 'codx2026!')) {
-      const adminUser = {
-        email: email || 'admin@codx.dev',
-        uid: 'codx-feu-' + Math.random().toString(36).substring(2, 7),
-        provider: 'feu-council-key'
-      };
-      sessionStorage.setItem(STORAGE_KEYS.ADMIN_SESSION, JSON.stringify(adminUser));
-      return { success: true, user: adminUser };
-    }
-
-    return { 
-      success: false, 
-      error: 'Invalid credentials. Demo Key: admin@codx.dev / codx2026!' 
+    return {
+      success: false,
+      error: 'Invalid admin username or password.'
     };
   }
 

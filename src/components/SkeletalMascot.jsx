@@ -4,22 +4,22 @@ import { Bot, Zap, Minus, X, ChevronUp } from 'lucide-react';
 import { cyberAudio } from '../utils/audioSynth';
 
 const DEXTRON_QUIPS = [
-  "Welcome to CODX // FEU Diliman's student technology collective! 🚀",
-  "FEU Diliman CCS degree programs: BSCS (Software Eng) & BSIT (Cybersecurity, Game Dev, Web/Mobile)! ⚡",
-  "Try out our custom PFP Generator to forge your official community avatar! 📸",
-  "Tip: Press Ctrl+Shift+A anywhere on the page for Council Admin access. 🤫",
-  "Tamaraw engineering at its finest! Pure Web Audio & React 19. ✨",
-  "Building open-source projects for the campus and beyond. 💻",
-  "Click 'codx bash' in the bottom-left to launch the interactive Linux CLI! 💻",
-  "Submit your application in the membership form below to join our next cohort! 📝",
-  "Dextron mascot online and monitoring campus telemetry! 🌿"
+  "Welcome to CODX: Collective of Digital Xplorers at FEU Diliman! 🚀",
+  "Explore FEU Diliman CCS programs: BSCS Software Engineering & BSIT Cybersecurity, Game Dev, and Web/Mobile! ⚡",
+  "Create your official CODX profile badge in the PFP Frame section! 📸",
+  "Meet our Executive Board, Directors, and Committee Officers in the directory below! 🌟",
+  "Interested in coding, design, media, or events? There's a CODX committee for every Tamaraw! ✨",
+  "Collaborate with fellow Tamaraw builders on campus workshops, hackathons, and tech events! 💻",
+  "Ready to join the collective? Fill out the membership application form below! 📝"
 ];
 
 // notes for click sounds
 const CHIME_FREQUENCIES = [523.25, 659.25, 783.99, 880.00, 1046.50, 1174.66, 1318.51];
 
 export default function SkeletalMascot() {
-  const [isCollapsed, setIsCollapsed] = useState(false);
+  const [isCollapsed, setIsCollapsed] = useState(
+    () => typeof window !== 'undefined' && window.innerWidth < 768
+  );
   const [currentQuipIndex, setCurrentQuipIndex] = useState(0);
   const [clickCount, setClickCount] = useState(0);
   const [isWaving, setIsWaving] = useState(false);
@@ -28,13 +28,6 @@ export default function SkeletalMascot() {
   const containerRef = useRef(null);
   const waveTimeoutRef = useRef(null);
   const bounceTimeoutRef = useRef(null);
-
-  // Auto-collapse on small mobile screens to prevent screen clutter
-  useEffect(() => {
-    if (typeof window !== 'undefined' && window.innerWidth < 768) {
-      setIsCollapsed(true);
-    }
-  }, []);
 
   useEffect(() => {
     return () => {

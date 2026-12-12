@@ -31,3 +31,6 @@ dist-ssr
 # Firebase
 .firebase/
 
+# Pre-Christmas WebGL backup
+_backup_pre_xmas/
+

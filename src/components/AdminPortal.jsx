@@ -18,19 +18,21 @@ import {
   Inbox,
   Mail,
   MessageSquare,
-  Search
+  Search,
+  Eye,
+  EyeOff
 } from 'lucide-react';
 import { GithubIcon, LinkedinIcon, FacebookIcon } from './BrandIcons';
 import { firebaseData } from '../services/firebaseService';
 import { cyberAudio } from '../utils/audioSynth';
 
 export default function AdminPortal({ isOpen, onClose, onShowToast }) {
-  const [session, setSession] = useState(null);
-  const [email, setEmail] = useState('admin@codx.dev');
-  const [password, setPassword] = useState('codx2026!');
+  const [session, setSession] = useState(() => firebaseData.getAdminSession());
+  const [username, setUsername] = useState('');
+  const [password, setPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
   const [loginError, setLoginError] = useState('');
-  const [activeTab, setActiveTab] = useState('articles'); // 'articles' | 'team' | 'frames' | 'applications' | 'tracks'
-  const [isSyncing, setIsSyncing] = useState(false);
+  const [activeTab, setActiveTab] = useState('team'); // 'articles' | 'team' | 'frames' | 'applications' | 'tracks'
 
   // Data collections
   const [frames, setFrames] = useState([]);
@@ -89,15 +91,16 @@ export default function AdminPortal({ isOpen, onClose, onShowToast }) {
   const [memberForm, setMemberForm] = useState({
     name: '',
     role: '',
-    division: 'Systems & Cloud Infrastructure',
-    badge: 'COUNCIL OFFICER',
+    division: 'Executive Board',
+    badge: 'EXEC BOARD',
+    courseYear: '',
     bio: '',
     github: '',
     linkedin: '',
     facebook: '',
     website: '',
     avatar: '',
-    tags: 'Systems, Fullstack'
+    tags: 'CODX, Officer'
   });
 
   // close on escape
@@ -113,9 +116,6 @@ export default function AdminPortal({ isOpen, onClose, onShowToast }) {
 
   // live data subscriptions
   useEffect(() => {
-    const currentSession = firebaseData.getAdminSession();
-    setSession(currentSession);
-
     const unsubFrames = firebaseData.subscribeFrames(setFrames);
     const unsubArticles = firebaseData.subscribeArticles(setArticles);
     const unsubTeam = firebaseData.subscribeTeam(setTeam);
@@ -137,13 +137,14 @@ export default function AdminPortal({ isOpen, onClose, onShowToast }) {
     cyberAudio.playClick();
     setLoginError('');
 
-    const res = await firebaseData.loginAdmin(email, password);
+    const res = await firebaseData.loginAdmin(username, password);
     if (res.success) {
       setSession(res.user);
+      setPassword('');
       cyberAudio.playChime(659, 0.3);
-      if (onShowToast) onShowToast('Admin authorized. Welcome, FEU Diliman Officer.');
+      if (onShowToast) onShowToast('Signed in to CODX Admin Dashboard.');
     } else {
-      setLoginError(res.error || 'Authentication denied. Verify executive credentials.');
+      setLoginError(res.error || 'Invalid username or password.');
     }
   };
 
@@ -151,7 +152,9 @@ export default function AdminPortal({ isOpen, onClose, onShowToast }) {
     cyberAudio.playClick();
     firebaseData.logoutAdmin();
     setSession(null);
-    if (onShowToast) onShowToast('Officer logged out successfully.');
+    setUsername('');
+    setPassword('');
+    if (onShowToast) onShowToast('Signed out of Admin Dashboard.');
   };
 
   // frame upload & crud
@@ -305,15 +308,16 @@ export default function AdminPortal({ isOpen, onClose, onShowToast }) {
     setMemberForm({
       name: '',
       role: '',
-      division: 'Systems & Cloud Architecture',
-      badge: 'FEU DILIMAN EXEC',
+      division: 'Executive Board',
+      badge: 'EXEC BOARD',
+      courseYear: '',
       bio: '',
       github: '',
       linkedin: '',
       facebook: '',
       website: '',
       avatar: '',
-      tags: 'Fullstack, FEU'
+      tags: 'CODX, Officer'
     });
   };
 
@@ -413,7 +417,7 @@ export default function AdminPortal({ isOpen, onClose, onShowToast }) {
                 </span>
               </div>
               <div className="text-[11px] font-mono text-slate-400">
-                {session ? `Authenticated as: ${session.email}` : 'Executive Officer Clearance Required'}
+                {session ? `Signed in as: ${session.username || session.email}` : 'Officer Authentication Required'}
               </div>
             </div>
           </div>
@@ -440,16 +444,16 @@ export default function AdminPortal({ isOpen, onClose, onShowToast }) {
         {/* Modal Body */}
         <div className="flex-1 overflow-y-auto p-6">
           {!session ? (
-            /* Secure Firebase Auth Login Screen */
+            /* Secure Admin Login Screen */
             <div className="max-w-md mx-auto py-10 text-center">
               <div className="w-14 h-14 mx-auto mb-4 rounded-2xl bg-[#120726]/80 border border-[#FFD700]/30 flex items-center justify-center text-[#FFD700] shadow-[0_0_20px_rgba(255,215,0,0.25)]">
                 <Lock className="w-6 h-6 text-[#FFD700]" aria-hidden="true" />
               </div>
               <h4 className="text-xl font-bold font-['Space_Grotesk'] text-white mb-2">
-                OFFICER CLEARANCE GATEWAY
+                CODX OFFICER PORTAL
               </h4>
               <p className="text-xs text-slate-300 font-mono mb-6">
-                Protected by Firebase Authentication. Authenticate with your FEU Council account.
+                Sign in with your administrator credentials to manage officers, committees, frames, and applications.
               </p>
 
               {loginError && (
@@ -461,58 +465,53 @@ export default function AdminPortal({ isOpen, onClose, onShowToast }) {
 
               <form onSubmit={handleLogin} className="space-y-4 text-left">
                 <div>
-                  <label htmlFor="admin-email" className="text-xs font-mono text-slate-300 block mb-1 font-medium">
-                    OFFICER EMAIL
+                  <label htmlFor="admin-username" className="text-xs font-mono text-slate-300 block mb-1 font-medium">
+                    ADMIN USERNAME
                   </label>
                   <input
-                    id="admin-email"
-                    type="email"
+                    id="admin-username"
+                    type="text"
                     required
-                    value={email}
-                    onChange={(e) => setEmail(e.target.value)}
-                    placeholder="admin@codx.dev"
+                    autoComplete="username"
+                    value={username}
+                    onChange={(e) => setUsername(e.target.value)}
+                    placeholder="Enter admin username"
                     className="glass-input w-full px-3.5 py-2.5 rounded-xl text-xs font-mono min-h-[44px]"
                   />
                 </div>
                 <div>
                   <label htmlFor="admin-password" className="text-xs font-mono text-slate-300 block mb-1 font-medium">
-                    ACCESS KEY
+                    PASSWORD
                   </label>
-                  <input
-                    id="admin-password"
-                    type="password"
-                    required
-                    value={password}
-                    onChange={(e) => setPassword(e.target.value)}
-                    placeholder="••••••••"
-                    className="glass-input w-full px-3.5 py-2.5 rounded-xl text-xs font-mono min-h-[44px]"
-                  />
+                  <div className="relative">
+                    <input
+                      id="admin-password"
+                      type={showPassword ? 'text' : 'password'}
+                      required
+                      autoComplete="current-password"
+                      value={password}
+                      onChange={(e) => setPassword(e.target.value)}
+                      placeholder="Enter password"
+                      className="glass-input w-full pl-3.5 pr-11 py-2.5 rounded-xl text-xs font-mono min-h-[44px]"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowPassword((prev) => !prev)}
+                      aria-label={showPassword ? 'Hide password' : 'Show password'}
+                      className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1.5 text-slate-400 hover:text-white transition-colors cursor-pointer"
+                    >
+                      {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                    </button>
+                  </div>
                 </div>
 
                 <button
                   type="submit"
-                  className="w-full min-h-[46px] py-2.5 rounded-xl btn-primary-purple font-mono text-xs font-bold transition-all active:scale-[0.98]"
+                  className="w-full min-h-[46px] py-2.5 rounded-xl btn-primary-purple font-mono text-xs font-bold transition-all active:scale-[0.98] cursor-pointer"
                 >
-                  AUTHENTICATE CLEARANCE
+                  SIGN IN
                 </button>
               </form>
-
-              <div className="mt-6 p-4 rounded-xl bg-white/[0.02] border border-white/10 text-left text-xs font-mono text-slate-400">
-                <span className="text-[#FFD700] font-bold block mb-1">DEMO EXECUTIVE CLEARANCE:</span>
-                <div>Email: <span className="text-white">admin@codx.dev</span></div>
-                <div>Access Key: <span className="text-white">codx2026!</span></div>
-                <button
-                  type="button"
-                  onClick={(e) => {
-                    setEmail('admin@codx.dev');
-                    setPassword('codx2026!');
-                    handleLogin(e);
-                  }}
-                  className="mt-3 w-full min-h-[36px] py-1.5 px-3 rounded-lg btn-glass-gold text-xs transition-colors cursor-pointer font-bold"
-                >
-                  ⚡ One-Click Executive Demo Access
-                </button>
-              </div>
             </div>
           ) : (
             /* Logged In Admin Dashboard */
@@ -1054,15 +1053,16 @@ export default function AdminPortal({ isOpen, onClose, onShowToast }) {
                             setMemberForm({
                               name: '',
                               role: '',
-                              division: 'Systems & Cloud Architecture',
-                              badge: 'FEU DILIMAN EXEC',
+                              division: 'Executive Board',
+                              badge: 'EXEC BOARD',
+                              courseYear: '',
                               bio: '',
                               github: '',
                               linkedin: '',
                               facebook: '',
                               website: '',
                               avatar: '',
-                              tags: 'Fullstack, FEU'
+                              tags: 'CODX, Officer'
                             });
                           }}
                           className="text-[11px] text-amber-300 hover:underline font-mono"
@@ -1130,16 +1130,16 @@ export default function AdminPortal({ isOpen, onClose, onShowToast }) {
                         </div>
                       </div>
 
-                      {/* Division & Badge */}
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      {/* Division, Badge & Program/Year */}
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                         <div>
-                          <label htmlFor="member-div" className="text-slate-300 block mb-1">DEPARTMENT / DIVISION:</label>
+                          <label htmlFor="member-div" className="text-slate-300 block mb-1">COMMITTEE / DIVISION:</label>
                           <input
                             id="member-div"
                             type="text"
                             value={memberForm.division}
                             onChange={(e) => setMemberForm({ ...memberForm, division: e.target.value })}
-                            placeholder="Systems & Cloud Architecture"
+                            placeholder="e.g. Executive Board"
                             className="glass-input w-full px-3 py-2 rounded-xl min-h-[44px]"
                           />
                         </div>
@@ -1150,7 +1150,18 @@ export default function AdminPortal({ isOpen, onClose, onShowToast }) {
                             type="text"
                             value={memberForm.badge}
                             onChange={(e) => setMemberForm({ ...memberForm, badge: e.target.value })}
-                            placeholder="FEU DILIMAN EXEC"
+                            placeholder="e.g. EXEC BOARD / CCL"
+                            className="glass-input w-full px-3 py-2 rounded-xl min-h-[44px]"
+                          />
+                        </div>
+                        <div>
+                          <label htmlFor="member-course-year" className="text-slate-300 block mb-1">PROGRAM & YEAR:</label>
+                          <input
+                            id="member-course-year"
+                            type="text"
+                            value={memberForm.courseYear || ''}
+                            onChange={(e) => setMemberForm({ ...memberForm, courseYear: e.target.value })}
+                            placeholder="e.g. BSCS-SE • 1st Year"
                             className="glass-input w-full px-3 py-2 rounded-xl min-h-[44px]"
                           />
                         </div>
@@ -1267,6 +1278,7 @@ export default function AdminPortal({ isOpen, onClose, onShowToast }) {
                                 setEditingMember(m);
                                 setMemberForm({
                                   ...m,
+                                  courseYear: m.courseYear || '',
                                   tags: Array.isArray(m.tags) ? m.tags.join(', ') : m.tags,
                                   facebook: m.facebook || '',
                                   github: m.github || '',
@@ -1352,7 +1364,6 @@ export default function AdminPortal({ isOpen, onClose, onShowToast }) {
                         return true;
                       })
                       .map((app) => {
-                        const isPending = app.status === 'pending';
                         const isApproved = app.status === 'approved';
                         const isArchived = app.status === 'archived';
 

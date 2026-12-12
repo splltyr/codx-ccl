@@ -62,7 +62,7 @@ export default function DocsModal({ isOpen, onClose }) {
                 </span>
               </div>
               <p className="text-[11px] font-mono text-[#A1A1AA]">
-                CODX // The 2nd Generation of APD — FEU Diliman
+                CODX // The 2nd Generation of APD - FEU Diliman
               </p>
             </div>
           </div>
@@ -269,7 +269,7 @@ export default function DocsModal({ isOpen, onClose }) {
               <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
                 <div className="p-5 rounded-2xl bg-white/[0.02] border border-white/10 space-y-2">
                   <div className="text-[11px] font-mono text-[#FFD700] font-bold">LOFI CHORD PROGRESSION</div>
-                  <h4 className="text-white font-semibold text-sm">C#m7 – Amaj7 – F#m7 – G#7</h4>
+                  <h4 className="text-white font-semibold text-sm">C#m7 - Amaj7 - F#m7 - G#7</h4>
                   <p className="text-xs text-slate-400 font-light">
                     Dual warm triangle oscillators routed through a resonant Biquad lowpass filter (620Hz, Q: 1.8) and gentle gain envelopes to produce a continuous, soothing cybernetic lounge loop.
                   </p>

@@ -21,14 +21,14 @@ export default function Hero({ onOpenJoinModal }) {
           transition={{ duration: 0.5, ease: [0.16, 1, 0.3, 1] }}
           className="flex justify-center mb-6"
         >
-          <div className="inline-flex items-center gap-2.5 px-4 py-1.5 rounded-full bg-[#120726]/80 border border-[#FFD700]/30 shadow-[0_0_20px_rgba(255,215,0,0.1)] backdrop-blur-xl">
+          <div className="inline-flex items-center gap-2.5 px-4 py-1.5 rounded-full bg-[#120726]/85 border border-[#FFD700]/30 shadow-[0_0_20px_rgba(255,215,0,0.12)] backdrop-blur-xl">
             <span className="w-2 h-2 rounded-full bg-[#FFD700]" aria-hidden="true" />
             <span className="text-xs font-mono tracking-wider text-[#FFD700] font-semibold">
-              FEU DILIMAN STUDENT COLLECTIVE
+              COLLECTIVE OF DIGITAL XPLORERS
             </span>
-            <div className="flex items-center gap-1 text-[#FFD700] text-xs font-mono font-bold">
+            <div className="flex items-center gap-1 text-white/90 text-xs font-mono font-bold">
               <Star className="w-3 h-3 fill-[#FFD700] text-[#FFD700]" aria-hidden="true" />
-              <span>CODX</span>
+              <span>FEU DILIMAN</span>
             </div>
           </div>
         </motion.div>
@@ -43,11 +43,11 @@ export default function Hero({ onOpenJoinModal }) {
           <h1 className="text-4xl sm:text-6xl lg:text-7xl font-['Space_Grotesk'] font-extrabold tracking-tight leading-[1.08] mb-6 text-balance text-white">
             FEU DILIMAN{' '}
             <span className="text-[#FFD700]">
-              CODX TEST.
+              CODX.
             </span>
           </h1>
           <p className="text-base sm:text-lg lg:text-xl text-[#A1A1AA] max-w-2xl mx-auto font-light leading-relaxed text-balance">
-            The student engineering and technology collective at FEU Diliman. Building systems, creative tech, intelligent AI, and cyber defense.
+            The official student computing and technology organization at FEU Diliman, uniting Tamaraw builders across software engineering, creative media, AI, and cybersecurity.
           </p>
 
           {/* cta buttons */}

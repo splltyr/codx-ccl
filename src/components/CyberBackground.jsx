@@ -155,7 +155,10 @@ export default function CyberBackground() {
   }, []);
 
   return (
-    <div className="fixed inset-0 pointer-events-none z-0 overflow-hidden bg-[#0a0414]">
+    <div
+      className="fixed inset-0 pointer-events-none overflow-hidden bg-[#0a0414]"
+      style={{ zIndex: -2 }}
+    >
       {/* Clean Rich Deep Purple Ambient Glow (No bottom-left yellow artifacts) */}
       <div className="absolute -top-[15%] left-[20%] w-[55vw] h-[55vw] rounded-full bg-purple-900/18 blur-[160px] pointer-events-none" />
       <div className="absolute top-[35%] -right-[10%] w-[50vw] h-[50vw] rounded-full bg-purple-950/20 blur-[170px] pointer-events-none" />

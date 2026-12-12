@@ -178,7 +178,7 @@ export default function TerminalIntro({ isOpen = true, onClose, onComplete }) {
             <div className="ml-3 flex items-center gap-2 text-xs font-mono text-slate-300">
               <TerminalIcon className="w-3.5 h-3.5 text-[#FFD700]" aria-hidden="true" />
               <span className="font-semibold text-white">codx bash</span>
-              <span className="text-slate-400 hidden sm:inline">— CLI v2.4 (FEU Diliman)</span>
+              <span className="text-slate-400 hidden sm:inline">- CLI v2.4 (FEU Diliman)</span>
             </div>
           </div>
 

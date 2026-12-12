@@ -13,7 +13,9 @@ import {
 import { cyberAudio } from '../utils/audioSynth';
 import { firebaseData } from '../services/firebaseService';
 
-export default function ContactSection({ onOpenAdmin, onShowToast, onOpenDocs }) {
+const CURRENT_YEAR = new Date().getFullYear();
+
+export default function ContactSection({ onOpenAdmin, onShowToast }) {
   const [tracks, setTracks] = useState([]);
   const [formData, setFormData] = useState({
     name: '',
@@ -21,7 +23,7 @@ export default function ContactSection({ onOpenAdmin, onShowToast, onOpenDocs })
     nickname: '',
     discord: '',
     year: 'Freshman (1st Year)',
-    track: 'Systems & Cloud Infrastructure',
+    track: 'Committee of Codes and Languages (CCL)',
     interest: '',
     emailPermission: false
   });
@@ -253,10 +255,15 @@ I consent and grant permission for my application details to be processed by COD
                         ))
                       ) : (
                         <>
-                          <option value="Systems & Cloud Infrastructure">Systems & Cloud Infrastructure</option>
-                          <option value="Intelligent Systems & Neural AI">Intelligent Systems & Neural AI</option>
-                          <option value="Creative Tech & Sensory UI/UX">Creative Tech & Sensory UI/UX</option>
-                          <option value="Cyber Defense & Security">Cyber Defense & Security</option>
+                          <option value="Committee of Codes and Languages (CCL)">Committee of Codes and Languages (CCL)</option>
+                          <option value="Creatives on Media and Designs (CMD)">Creatives on Media and Designs (CMD)</option>
+                          <option value="Documentation and Media Coverage (DMC)">Documentation and Media Coverage (DMC)</option>
+                          <option value="Social Media Committee (SMC)">Social Media Committee (SMC)</option>
+                          <option value="Public Relations and External Affairs (PREA)">Public Relations and External Affairs (PREA)</option>
+                          <option value="Secretariat and Programs Committee (SPC)">Secretariat and Programs Committee (SPC)</option>
+                          <option value="Logitech (Logistics & Technical)">Logitech (Logistics & Technical)</option>
+                          <option value="Human Resources Committee (HRC)">Human Resources Committee (HRC)</option>
+                          <option value="General Membership">General Membership</option>
                         </>
                       )}
                     </select>
@@ -424,9 +431,9 @@ I consent and grant permission for my application details to be processed by COD
       </div>
 
       {/* Minimalist Footer */}
-      <footer className="mt-24 pt-8 border-t border-white/[0.04] max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
+      <footer className="mt-24 pt-8 border-t border-white/[0.06] max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
         <div className="flex flex-col sm:flex-row items-center justify-between gap-4 text-xs font-mono text-slate-300">
-          <div className="flex items-center gap-3">
+          <div className="flex items-center gap-3 text-center sm:text-left">
             <div className="w-7 h-7 flex items-center justify-center shrink-0">
               <img 
                 src="/images/CODX.png" 
@@ -434,33 +441,23 @@ I consent and grant permission for my application details to be processed by COD
                 className="w-full h-full object-contain filter drop-shadow-[0_2px_8px_rgba(109,40,217,0.35)]"
               />
             </div>
-            <span>CODX // THE 2ND GENERATION OF APD — FEU DILIMAN</span>
+            <span>© {CURRENT_YEAR} CODX • COLLECTIVE OF DIGITAL XPLORERS • FEU DILIMAN</span>
           </div>
 
-          <div className="flex flex-wrap items-center justify-center sm:justify-end gap-4 text-[11px]">
-            <button 
-              type="button"
-              onClick={() => {
-                cyberAudio.playClick();
-                if (onOpenDocs) onOpenDocs();
-              }}
-              className="text-slate-400 hover:text-[#FF7A00] transition-colors inline-flex items-center gap-1 cursor-pointer"
-              title="Open Technical Architecture Documentation"
-            >
-              <span>[VIEW DOCS]</span>
-            </button>
-            <span>v2.0 PRODUCTION</span>
-            {/* hidden admin button (Ctrl+Shift+A) */}
+          <div className="flex flex-wrap items-center justify-center sm:justify-end gap-5 text-[11px] text-slate-400">
+            <a href="#about" className="hover:text-white transition-colors">About</a>
+            <a href="#tracks" className="hover:text-white transition-colors">Programs</a>
+            <a href="#council" className="hover:text-white transition-colors">Officers</a>
             <button
+              type="button"
               onClick={() => {
                 cyberAudio.playClick();
                 onOpenAdmin();
               }}
-              title="Discreet Council Admin Portal (Ctrl+Shift+A)"
-              aria-label="Discreet Council Admin Portal"
-              className="min-h-[44px] min-w-[44px] inline-flex items-center justify-center text-slate-400 hover:text-[#FFD700] transition-colors p-1"
+              aria-label="Officer Portal Login"
+              className="min-h-[36px] px-3 py-1 rounded-lg bg-white/[0.03] hover:bg-white/[0.08] border border-white/10 hover:border-[#FFD700]/40 text-slate-300 hover:text-[#FFD700] transition-all cursor-pointer"
             >
-              [Ω-PORTAL]
+              Officer Login
             </button>
           </div>
         </div>

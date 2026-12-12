@@ -24,8 +24,8 @@ export default function About() {
     },
     {
       icon: GitBranch,
-      title: 'Creative Tech & UI/UX',
-      desc: 'Crafting responsive glassmorphic experiences, audio engines, and interactive visual designs.'
+      title: 'Creative Media & UI/UX',
+      desc: 'Designing modern web interfaces, brand visuals, game environments, and digital media.'
     },
     {
       icon: HeartHandshake,
@@ -54,7 +54,7 @@ export default function About() {
             THE 2ND GENERATION OF APD. <span className="text-[#FFD700]">FEU DILIMAN.</span>
           </h2>
           <p className="text-[#A1A1AA] text-base sm:text-lg leading-relaxed font-light">
-            Born from the legacy of APD, CODX is the flagship student technology collective at FEU Diliman, empowering Tamaraws across software engineering, AI, creative tech, and cyber defense.
+            Born from the legacy of APD, the Collective of Digital Xplorers (CODX) is the flagship student technology organization at FEU Diliman, empowering Tamaraws across software engineering, AI, creative design, and cybersecurity.
           </p>
         </motion.div>
 
