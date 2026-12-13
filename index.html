@@ -6,6 +6,92 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>CODX | Collective of Digital Xplorers - FEU Diliman</title>
     <meta name="description" content="Official website and student portal of CODX (Collective of Digital Xplorers) at FEU Diliman." />
+    <script>
+      (function () {
+        try {
+          var params = new URLSearchParams(window.location.search);
+          var path = window.location.pathname;
+          if (path === '/lite' || path === '/lite/') {
+            window.location.replace('/lite/index.html' + window.location.search);
+            return;
+          }
+          if (params.get('mode') === 'full') {
+            sessionStorage.setItem('codx_site_mode', 'full');
+            params.delete('mode');
+            var cleanQuery = params.toString();
+            window.history.replaceState(
+              null,
+              '',
+              path + (cleanQuery ? '?' + cleanQuery : '') + window.location.hash
+            );
+            return;
+          }
+          if (params.get('mode') === 'lite' || params.get('simulate') === 'lite') {
+            window.location.replace('/lite/index.html?auto=1');
+            return;
+          }
+          if (sessionStorage.getItem('codx_site_mode') === 'full') {
+            return;
+          }
+
+          var needsLite = false;
+          var nav = window.navigator || {};
+          var conn = nav.connection || nav.mozConnection || nav.webkitConnection;
+
+          // 1. Network Data-Saver or slow 2G connection
+          if (conn && (conn.saveData || /^(slow-2g|2g)$/i.test(conn.effectiveType || ''))) {
+            needsLite = true;
+          }
+
+          // 2. Low RAM or low CPU thread count on weak devices
+          var mem = nav.deviceMemory;
+          var cores = nav.hardwareConcurrency;
+          var isMobileUA = /Android|webOS|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini/i.test(
+            nav.userAgent || ''
+          );
+
+          if (typeof mem === 'number' && (mem <= 2 || (isMobileUA && mem <= 4))) {
+            needsLite = true;
+          }
+          if (
+            typeof cores === 'number' &&
+            (cores <= 2 || (isMobileUA && cores <= 4 && (!mem || mem <= 4)))
+          ) {
+            needsLite = true;
+          }
+
+          // 3. Missing WebGL or software-emulated GPU renderer
+          if (!needsLite) {
+            var testCanvas = document.createElement('canvas');
+            var gl =
+              testCanvas.getContext('webgl2') ||
+              testCanvas.getContext('webgl') ||
+              testCanvas.getContext('experimental-webgl');
+            if (!gl) {
+              needsLite = true;
+            } else {
+              var dbg = gl.getExtension('WEBGL_debug_renderer_info');
+              if (dbg) {
+                var renderer = String(gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL) || '');
+                if (
+                  /SwiftShader|Basic Render Driver|Software|llvmpipe|GDI Generic|Mesa OffScreen/i.test(
+                    renderer
+                  )
+                ) {
+                  needsLite = true;
+                }
+              }
+              var lose = gl.getExtension('WEBGL_lose_context');
+              if (lose) lose.loseContext();
+            }
+          }
+
+          if (needsLite) {
+            window.location.replace('/lite/index.html?auto=1');
+          }
+        } catch (e) {}
+      })();
+    </script>
     <!-- Google Fonts: Space Grotesk, Outfit, JetBrains Mono -->
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>

@@ -4,8 +4,8 @@ import {
   getFirestore, 
   collection, 
   onSnapshot, 
-  addDoc, 
-  updateDoc, 
+  getDocs,
+  setDoc,
   deleteDoc, 
   doc, 
   serverTimestamp 
@@ -736,6 +736,7 @@ class FirebaseDataService {
       tracks: [],
       applications: []
     };
+    this._seededCols = {};
     this.init();
   }
 
@@ -813,39 +814,100 @@ class FirebaseDataService {
     }
   }
 
-  // frames
-  subscribeFrames(callback) {
-    this.listeners.frames.push(callback);
+  // Helper to sort Firestore docs cleanly and seed default items before first mutation
+  _sortDocs(items) {
+    return items.slice().sort((a, b) => {
+      const oa = typeof a._order === 'number' ? a._order : 999999;
+      const ob = typeof b._order === 'number' ? b._order : 999999;
+      return oa - ob;
+    });
+  }
 
+  async _ensureSeeded(colName, localGetter) {
+    if (!this.isFirebaseReady || !this.db || this._seededCols[colName]) return;
+    try {
+      const snap = await getDocs(collection(this.db, colName));
+      if (snap.empty) {
+        const defaults = localGetter();
+        await Promise.all(
+          defaults.map((item, idx) => {
+            const docId = String(item.id || `${colName}-${idx}`);
+            return setDoc(doc(this.db, colName, docId), { ...item, _order: idx });
+          })
+        );
+      }
+      this._seededCols[colName] = true;
+    } catch (err) {
+      console.warn(`Seed check fallback for ${colName}:`, err);
+    }
+  }
+
+  _subscribeCollection(listenerKey, colName, storageKey, localGetter, callback, allowEmptyCloud = false) {
+    this.listeners[listenerKey].push(callback);
+    callback(localGetter());
+
+    let firestoreUnsub = null;
     if (this.isFirebaseReady && this.db) {
       try {
-        const colRef = collection(this.db, 'frames');
-        const unsub = onSnapshot(colRef, (snap) => {
-          if (!snap.empty) {
-            const items = snap.docs.map(d => ({ id: d.id, ...d.data() }));
-            callback(items);
-          } else {
-            callback(this.getLocalFrames());
-          }
-        }, () => callback(this.getLocalFrames()));
-        return unsub;
+        const colRef = collection(this.db, colName);
+        firestoreUnsub = onSnapshot(
+          colRef,
+          (snap) => {
+            if (!snap.empty || allowEmptyCloud) {
+              if (snap.empty && !this._seededCols[colName]) {
+                callback(localGetter());
+                return;
+              }
+              const items = this._sortDocs(
+                snap.docs.map((d) => ({
+                  ...d.data(),
+                  id: d.id,
+                  createdAt:
+                    d.data().createdAt && typeof d.data().createdAt.toDate === 'function'
+                      ? d.data().createdAt.toDate().toISOString()
+                      : d.data().createdAt
+                }))
+              );
+              try {
+                localStorage.setItem(storageKey, JSON.stringify(items));
+              } catch {
+                // ignore quota errors
+              }
+              callback(items);
+            } else {
+              callback(localGetter());
+            }
+          },
+          () => callback(localGetter())
+        );
       } catch (e) {
-        console.warn('Frames snapshot fallback:', e);
+        console.warn(`${colName} snapshot fallback:`, e);
       }
     }
 
-    callback(this.getLocalFrames());
-
     const handleStorage = (e) => {
-      if (e.key === STORAGE_KEYS.FRAMES) {
-        callback(this.getLocalFrames());
+      if (e.key === storageKey) {
+        callback(localGetter());
       }
     };
     window.addEventListener('storage', handleStorage);
+
     return () => {
-      this.listeners.frames = this.listeners.frames.filter(cb => cb !== callback);
+      if (typeof firestoreUnsub === 'function') firestoreUnsub();
+      this.listeners[listenerKey] = this.listeners[listenerKey].filter((cb) => cb !== callback);
       window.removeEventListener('storage', handleStorage);
     };
+  }
+
+  // frames
+  subscribeFrames(callback) {
+    return this._subscribeCollection(
+      'frames',
+      'frames',
+      STORAGE_KEYS.FRAMES,
+      () => this.getLocalFrames(),
+      callback
+    );
   }
 
   getLocalFrames() {
@@ -858,77 +920,54 @@ class FirebaseDataService {
   }
 
   async addFrame(frameData) {
+    const current = this.getLocalFrames();
     const newFrame = {
       ...frameData,
-      id: 'frame-' + Date.now()
+      id: 'frame-' + Date.now(),
+      _order: -Date.now()
     };
 
     if (this.isFirebaseReady && this.db) {
       try {
-        const colRef = collection(this.db, 'frames');
-        const docRef = await addDoc(colRef, frameData);
-        newFrame.id = docRef.id;
+        await this._ensureSeeded('frames', () => current);
+        await setDoc(doc(this.db, 'frames', newFrame.id), newFrame);
       } catch (err) {
         console.warn('Add frame Firestore fallback:', err);
       }
     }
 
-    const current = this.getLocalFrames();
     const updated = [newFrame, ...current];
     localStorage.setItem(STORAGE_KEYS.FRAMES, JSON.stringify(updated));
-    this.listeners.frames.forEach(cb => cb(updated));
+    this.listeners.frames.forEach((cb) => cb(updated));
     return newFrame;
   }
 
   async deleteFrame(id) {
+    const current = this.getLocalFrames();
     if (this.isFirebaseReady && this.db) {
       try {
+        await this._ensureSeeded('frames', () => current);
         await deleteDoc(doc(this.db, 'frames', id));
       } catch (err) {
         console.warn('Delete frame Firestore fallback:', err);
       }
     }
 
-    const current = this.getLocalFrames();
-    const updated = current.filter(f => f.id !== id);
+    const updated = current.filter((f) => f.id !== id);
     localStorage.setItem(STORAGE_KEYS.FRAMES, JSON.stringify(updated));
-    this.listeners.frames.forEach(cb => cb(updated));
+    this.listeners.frames.forEach((cb) => cb(updated));
     return true;
   }
 
   // articles & announcements
   subscribeArticles(callback) {
-    this.listeners.articles.push(callback);
-
-    if (this.isFirebaseReady && this.db) {
-      try {
-        const colRef = collection(this.db, 'articles');
-        const unsub = onSnapshot(colRef, (snap) => {
-          if (!snap.empty) {
-            const items = snap.docs.map(d => ({ id: d.id, ...d.data() }));
-            callback(items);
-          } else {
-            callback(this.getLocalArticles());
-          }
-        }, () => callback(this.getLocalArticles()));
-        return unsub;
-      } catch (e) {
-        console.warn('Articles snapshot fallback:', e);
-      }
-    }
-
-    callback(this.getLocalArticles());
-
-    const handleStorage = (e) => {
-      if (e.key === STORAGE_KEYS.ARTICLES) {
-        callback(this.getLocalArticles());
-      }
-    };
-    window.addEventListener('storage', handleStorage);
-    return () => {
-      this.listeners.articles = this.listeners.articles.filter(cb => cb !== callback);
-      window.removeEventListener('storage', handleStorage);
-    };
+    return this._subscribeCollection(
+      'articles',
+      'articles',
+      STORAGE_KEYS.ARTICLES,
+      () => this.getLocalArticles(),
+      callback
+    );
   }
 
   getLocalArticles() {
@@ -941,88 +980,71 @@ class FirebaseDataService {
   }
 
   async addArticle(data) {
-    const newArt = { ...data, id: 'art-' + Date.now() };
+    const current = this.getLocalArticles();
+    const newArt = {
+      ...data,
+      id: 'art-' + Date.now(),
+      _order: -Date.now()
+    };
     if (this.isFirebaseReady && this.db) {
       try {
-        const docRef = await addDoc(collection(this.db, 'articles'), {
-          ...data,
+        await this._ensureSeeded('articles', () => current);
+        await setDoc(doc(this.db, 'articles', newArt.id), {
+          ...newArt,
           createdAt: serverTimestamp()
         });
-        newArt.id = docRef.id;
       } catch (err) {
         console.warn('Add article Firestore fallback:', err);
       }
     }
-    const current = this.getLocalArticles();
     const updated = [newArt, ...current];
     localStorage.setItem(STORAGE_KEYS.ARTICLES, JSON.stringify(updated));
-    this.listeners.articles.forEach(cb => cb(updated));
+    this.listeners.articles.forEach((cb) => cb(updated));
     return newArt;
   }
 
   async updateArticle(id, data) {
+    const current = this.getLocalArticles();
+    const updated = current.map((a) => (a.id === id ? { ...a, ...data } : a));
     if (this.isFirebaseReady && this.db) {
       try {
-        await updateDoc(doc(this.db, 'articles', id), data);
+        await this._ensureSeeded('articles', () => current);
+        const target = updated.find((a) => a.id === id) || data;
+        await setDoc(doc(this.db, 'articles', id), target, { merge: true });
       } catch (err) {
         console.warn('Update article Firestore fallback:', err);
       }
     }
-    const current = this.getLocalArticles();
-    const updated = current.map(a => a.id === id ? { ...a, ...data } : a);
     localStorage.setItem(STORAGE_KEYS.ARTICLES, JSON.stringify(updated));
-    this.listeners.articles.forEach(cb => cb(updated));
+    this.listeners.articles.forEach((cb) => cb(updated));
     return true;
   }
 
   async deleteArticle(id) {
+    const current = this.getLocalArticles();
     if (this.isFirebaseReady && this.db) {
       try {
+        await this._ensureSeeded('articles', () => current);
         await deleteDoc(doc(this.db, 'articles', id));
       } catch (err) {
         console.warn('Delete article Firestore fallback:', err);
       }
     }
-    const current = this.getLocalArticles();
-    const updated = current.filter(a => a.id !== id);
+    const updated = current.filter((a) => a.id !== id);
     localStorage.setItem(STORAGE_KEYS.ARTICLES, JSON.stringify(updated));
-    this.listeners.articles.forEach(cb => cb(updated));
+    this.listeners.articles.forEach((cb) => cb(updated));
     return true;
   }
 
   // team / officers
   subscribeTeam(callback) {
-    this.listeners.team.push(callback);
-
-    if (this.isFirebaseReady && this.db) {
-      try {
-        const colRef = collection(this.db, 'codx_officers');
-        const unsub = onSnapshot(colRef, (snap) => {
-          if (!snap.empty) {
-            const items = snap.docs.map(d => ({ id: d.id, ...d.data() }));
-            callback(items);
-          } else {
-            callback(this.getLocalTeam());
-          }
-        }, () => callback(this.getLocalTeam()));
-        return unsub;
-      } catch (e) {
-        console.warn('Team snapshot fallback:', e);
-      }
-    }
-
-    callback(this.getLocalTeam());
-
-    const handleStorage = (e) => {
-      if (e.key === STORAGE_KEYS.TEAM) {
-        callback(this.getLocalTeam());
-      }
-    };
-    window.addEventListener('storage', handleStorage);
-    return () => {
-      this.listeners.team = this.listeners.team.filter(cb => cb !== callback);
-      window.removeEventListener('storage', handleStorage);
-    };
+    return this._subscribeCollection(
+      'team',
+      'codx_officers',
+      STORAGE_KEYS.TEAM,
+      () => this.getLocalTeam(),
+      callback
+    );
   }
 
   getLocalTeam() {
@@ -1035,85 +1057,68 @@ class FirebaseDataService {
   }
 
   async addTeamMember(data) {
-    const newMember = { ...data, id: 'team-' + Date.now() };
+    const current = this.getLocalTeam();
+    const newMember = {
+      ...data,
+      id: 'team-' + Date.now(),
+      _order: current.length + 1
+    };
     if (this.isFirebaseReady && this.db) {
       try {
-        const docRef = await addDoc(collection(this.db, 'codx_officers'), data);
-        newMember.id = docRef.id;
+        await this._ensureSeeded('codx_officers', () => current);
+        await setDoc(doc(this.db, 'codx_officers', newMember.id), newMember);
       } catch (err) {
         console.warn('Add team member Firestore fallback:', err);
       }
     }
-    const current = this.getLocalTeam();
     const updated = [...current, newMember];
     localStorage.setItem(STORAGE_KEYS.TEAM, JSON.stringify(updated));
-    this.listeners.team.forEach(cb => cb(updated));
+    this.listeners.team.forEach((cb) => cb(updated));
     return newMember;
   }
 
   async updateTeamMember(id, data) {
+    const current = this.getLocalTeam();
+    const updated = current.map((m) => (m.id === id ? { ...m, ...data } : m));
     if (this.isFirebaseReady && this.db) {
       try {
-        await updateDoc(doc(this.db, 'codx_officers', id), data);
+        await this._ensureSeeded('codx_officers', () => current);
+        const target = updated.find((m) => m.id === id) || data;
+        await setDoc(doc(this.db, 'codx_officers', id), target, { merge: true });
       } catch (err) {
         console.warn('Update team member Firestore fallback:', err);
       }
     }
-    const current = this.getLocalTeam();
-    const updated = current.map(m => m.id === id ? { ...m, ...data } : m);
     localStorage.setItem(STORAGE_KEYS.TEAM, JSON.stringify(updated));
-    this.listeners.team.forEach(cb => cb(updated));
+    this.listeners.team.forEach((cb) => cb(updated));
     return true;
   }
 
   async deleteTeamMember(id) {
+    const current = this.getLocalTeam();
     if (this.isFirebaseReady && this.db) {
       try {
+        await this._ensureSeeded('codx_officers', () => current);
         await deleteDoc(doc(this.db, 'codx_officers', id));
       } catch (err) {
         console.warn('Delete team member Firestore fallback:', err);
       }
     }
-    const current = this.getLocalTeam();
-    const updated = current.filter(m => m.id !== id);
+    const updated = current.filter((m) => m.id !== id);
     localStorage.setItem(STORAGE_KEYS.TEAM, JSON.stringify(updated));
-    this.listeners.team.forEach(cb => cb(updated));
+    this.listeners.team.forEach((cb) => cb(updated));
     return true;
   }
 
   // student tracks / official committees
   subscribeTracks(callback) {
-    this.listeners.tracks.push(callback);
-
-    if (this.isFirebaseReady && this.db) {
-      try {
-        const colRef = collection(this.db, 'codx_committees');
-        const unsub = onSnapshot(colRef, (snap) => {
-          if (!snap.empty) {
-            const items = snap.docs.map(d => ({ id: d.id, ...d.data() }));
-            callback(items);
-          } else {
-            callback(this.getLocalTracks());
-          }
-        }, () => callback(this.getLocalTracks()));
-        return unsub;
-      } catch (e) {
-        console.warn('Tracks snapshot fallback:', e);
-      }
-    }
-
-    callback(this.getLocalTracks());
-
-    const handleStorage = (e) => {
-      if (e.key === STORAGE_KEYS.TRACKS) {
-        callback(this.getLocalTracks());
-      }
-    };
-    window.addEventListener('storage', handleStorage);
-    return () => {
-      this.listeners.tracks = this.listeners.tracks.filter(cb => cb !== callback);
-      window.removeEventListener('storage', handleStorage);
-    };
+    return this._subscribeCollection(
+      'tracks',
+      'codx_committees',
+      STORAGE_KEYS.TRACKS,
+      () => this.getLocalTracks(),
+      callback
+    );
   }
 
   getLocalTracks() {
@@ -1126,86 +1131,70 @@ class FirebaseDataService {
   }
 
   async addTrack(trackData) {
-    const newTrack = { ...trackData, id: 'track-' + Date.now() };
+    const current = this.getLocalTracks();
+    const newTrack = {
+      ...trackData,
+      id: 'track-' + Date.now(),
+      _order: current.length + 1
+    };
     if (this.isFirebaseReady && this.db) {
       try {
-        const colRef = collection(this.db, 'codx_committees');
-        const docRef = await addDoc(colRef, trackData);
-        newTrack.id = docRef.id;
+        await this._ensureSeeded('codx_committees', () => current);
+        await setDoc(doc(this.db, 'codx_committees', newTrack.id), newTrack);
       } catch (err) {
         console.warn('Add track Firestore fallback:', err);
       }
     }
-    const current = this.getLocalTracks();
     const updated = [...current, newTrack];
     localStorage.setItem(STORAGE_KEYS.TRACKS, JSON.stringify(updated));
-    this.listeners.tracks.forEach(cb => cb(updated));
+    this.listeners.tracks.forEach((cb) => cb(updated));
     return newTrack;
   }
 
   async updateTrack(id, data) {
+    const current = this.getLocalTracks();
+    const updated = current.map((t) => (t.id === id ? { ...t, ...data } : t));
     if (this.isFirebaseReady && this.db) {
       try {
-        await updateDoc(doc(this.db, 'codx_committees', id), data);
+        await this._ensureSeeded('codx_committees', () => current);
+        const target = updated.find((t) => t.id === id) || data;
+        await setDoc(doc(this.db, 'codx_committees', id), target, { merge: true });
       } catch (err) {
         console.warn('Update track Firestore fallback:', err);
       }
     }
-    const current = this.getLocalTracks();
-    const updated = current.map(t => t.id === id ? { ...t, ...data } : t);
     localStorage.setItem(STORAGE_KEYS.TRACKS, JSON.stringify(updated));
-    this.listeners.tracks.forEach(cb => cb(updated));
+    this.listeners.tracks.forEach((cb) => cb(updated));
     return true;
   }
 
   async deleteTrack(id) {
+    const current = this.getLocalTracks();
     if (this.isFirebaseReady && this.db) {
       try {
+        await this._ensureSeeded('codx_committees', () => current);
         await deleteDoc(doc(this.db, 'codx_committees', id));
       } catch (err) {
         console.warn('Delete track Firestore fallback:', err);
       }
     }
-    const current = this.getLocalTracks();
-    const updated = current.filter(t => t.id !== id);
+    const updated = current.filter((t) => t.id !== id);
     localStorage.setItem(STORAGE_KEYS.TRACKS, JSON.stringify(updated));
-    this.listeners.tracks.forEach(cb => cb(updated));
+    this.listeners.tracks.forEach((cb) => cb(updated));
     return true;
   }
 
   // membership applications
   subscribeApplications(callback) {
-    this.listeners.applications.push(callback);
-
-    if (this.isFirebaseReady && this.db) {
-      try {
-        const colRef = collection(this.db, 'applications');
-        const unsub = onSnapshot(colRef, (snap) => {
-          if (!snap.empty) {
-            const items = snap.docs.map(d => ({ id: d.id, ...d.data() }));
-            callback(items);
-          } else {
-            callback(this.getLocalApplications());
-          }
-        }, () => callback(this.getLocalApplications()));
-        return unsub;
-      } catch (e) {
-        console.warn('Applications snapshot fallback:', e);
-      }
-    }
-
-    callback(this.getLocalApplications());
-
-    const handleStorage = (e) => {
-      if (e.key === STORAGE_KEYS.APPLICATIONS) {
-        callback(this.getLocalApplications());
-      }
-    };
-    window.addEventListener('storage', handleStorage);
-    return () => {
-      this.listeners.applications = this.listeners.applications.filter(cb => cb !== callback);
-      window.removeEventListener('storage', handleStorage);
-    };
+    this._seededCols.applications = true;
+    return this._subscribeCollection(
+      'applications',
+      'applications',
+      STORAGE_KEYS.APPLICATIONS,
+      () => this.getLocalApplications(),
+      callback,
+      true
+    );
   }
 
   getLocalApplications() {
@@ -1222,17 +1211,16 @@ class FirebaseDataService {
       ...appData,
       id: 'app-' + Date.now(),
       status: appData.status || 'pending',
-      createdAt: appData.createdAt || new Date().toISOString()
+      createdAt: appData.createdAt || new Date().toISOString(),
+      _order: -Date.now()
     };
 
     if (this.isFirebaseReady && this.db) {
       try {
-        const docRef = await addDoc(collection(this.db, 'applications'), {
-          ...appData,
-          status: newApp.status,
+        await setDoc(doc(this.db, 'applications', newApp.id), {
+          ...newApp,
           createdAt: serverTimestamp()
         });
-        newApp.id = docRef.id;
       } catch (err) {
         console.warn('Submit application Firestore fallback:', err);
       }
@@ -1241,22 +1229,22 @@ class FirebaseDataService {
     const current = this.getLocalApplications();
     const updated = [newApp, ...current];
     localStorage.setItem(STORAGE_KEYS.APPLICATIONS, JSON.stringify(updated));
-    this.listeners.applications.forEach(cb => cb(updated));
+    this.listeners.applications.forEach((cb) => cb(updated));
     return newApp;
   }
 
   async updateApplicationStatus(id, status) {
     if (this.isFirebaseReady && this.db) {
       try {
-        await updateDoc(doc(this.db, 'applications', id), { status });
+        await setDoc(doc(this.db, 'applications', id), { status }, { merge: true });
       } catch (err) {
         console.warn('Update application status Firestore fallback:', err);
       }
     }
     const current = this.getLocalApplications();
-    const updated = current.map(a => a.id === id ? { ...a, status } : a);
+    const updated = current.map((a) => (a.id === id ? { ...a, status } : a));
     localStorage.setItem(STORAGE_KEYS.APPLICATIONS, JSON.stringify(updated));
-    this.listeners.applications.forEach(cb => cb(updated));
+    this.listeners.applications.forEach((cb) => cb(updated));
     return true;
   }
 
@@ -1269,9 +1257,9 @@ class FirebaseDataService {
       }
     }
     const current = this.getLocalApplications();
-    const updated = current.filter(a => a.id !== id);
+    const updated = current.filter((a) => a.id !== id);
     localStorage.setItem(STORAGE_KEYS.APPLICATIONS, JSON.stringify(updated));
-    this.listeners.applications.forEach(cb => cb(updated));
+    this.listeners.applications.forEach((cb) => cb(updated));
     return true;
   }
 
@@ -1343,17 +1331,42 @@ class FirebaseDataService {
     } catch {}
   }
 
-  resetFactoryData() {
+  async resetFactoryData() {
     localStorage.setItem(STORAGE_KEYS.ARTICLES, JSON.stringify(INITIAL_ARTICLES));
     localStorage.setItem(STORAGE_KEYS.TEAM, JSON.stringify(INITIAL_TEAM));
     localStorage.setItem(STORAGE_KEYS.FRAMES, JSON.stringify(INITIAL_FRAMES));
     localStorage.setItem(STORAGE_KEYS.TRACKS, JSON.stringify(INITIAL_TRACKS));
     localStorage.setItem(STORAGE_KEYS.APPLICATIONS, JSON.stringify(INITIAL_APPLICATIONS));
-    this.listeners.articles.forEach(cb => cb(INITIAL_ARTICLES));
-    this.listeners.team.forEach(cb => cb(INITIAL_TEAM));
-    this.listeners.frames.forEach(cb => cb(INITIAL_FRAMES));
-    this.listeners.tracks.forEach(cb => cb(INITIAL_TRACKS));
-    this.listeners.applications.forEach(cb => cb(INITIAL_APPLICATIONS));
+
+    if (this.isFirebaseReady && this.db) {
+      const resetCol = async (colName, defaults) => {
+        try {
+          const snap = await getDocs(collection(this.db, colName));
+          await Promise.all(snap.docs.map((d) => deleteDoc(doc(this.db, colName, d.id))));
+          await Promise.all(
+            defaults.map((item, idx) =>
+              setDoc(doc(this.db, colName, String(item.id)), { ...item, _order: idx })
+            )
+          );
+        } catch (err) {
+          console.warn(`Factory reset Firestore fallback for ${colName}:`, err);
+        }
+      };
+
+      await Promise.all([
+        resetCol('articles', INITIAL_ARTICLES),
+        resetCol('codx_officers', INITIAL_TEAM),
+        resetCol('frames', INITIAL_FRAMES),
+        resetCol('codx_committees', INITIAL_TRACKS),
+        resetCol('applications', INITIAL_APPLICATIONS)
+      ]);
+    }
+
+    this.listeners.articles.forEach((cb) => cb(INITIAL_ARTICLES));
+    this.listeners.team.forEach((cb) => cb(INITIAL_TEAM));
+    this.listeners.frames.forEach((cb) => cb(INITIAL_FRAMES));
+    this.listeners.tracks.forEach((cb) => cb(INITIAL_TRACKS));
+    this.listeners.applications.forEach((cb) => cb(INITIAL_APPLICATIONS));
   }
 }
 

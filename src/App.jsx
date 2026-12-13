@@ -17,8 +17,59 @@ import { cyberAudio } from './utils/audioSynth';
 export default function App() {
   const [showRocketIntro, setShowRocketIntro] = useState(true);
   const [isAdminOpen, setIsAdminOpen] = useState(false);
+  const [showLiteSuggestion, setShowLiteSuggestion] = useState(false);
   const [toastMessage, setToastMessage] = useState('');
   const [toastVisible, setToastVisible] = useState(false);
+
+  // Live runtime FPS watchdog: auto-switches severely lagging devices (<24 FPS) to Lite Mode,
+  // or gently suggests Lite Mode on borderline devices (24-36 FPS).
+  useEffect(() => {
+    try {
+      if (sessionStorage.getItem('codx_site_mode') === 'full') return undefined;
+    } catch {
+      // continue monitoring
+    }
+
+    let rafId = 0;
+    let lastTs = performance.now();
+    let sampleCount = 0;
+    let totalMs = 0;
+
+    const measure = (now) => {
+      const delta = now - lastTs;
+      lastTs = now;
+
+      if (document.visibilityState === 'visible' && delta > 0 && delta < 250) {
+        sampleCount += 1;
+        totalMs += delta;
+
+        if (sampleCount >= 95) {
+          const avgFps = 1000 / (totalMs / sampleCount);
+          if (avgFps < 24) {
+            window.location.replace('/lite/index.html?auto=fps');
+            return;
+          }
+          if (avgFps < 36) {
+            setShowLiteSuggestion(true);
+          }
+          return;
+        }
+      }
+
+      rafId = requestAnimationFrame(measure);
+    };
+
+    // Delay slightly past initial mount spike so measurement reflects steady rendering
+    const startTimer = setTimeout(() => {
+      lastTs = performance.now();
+      rafId = requestAnimationFrame(measure);
+    }, 900);
+
+    return () => {
+      clearTimeout(startTimer);
+      cancelAnimationFrame(rafId);
+    };
+  }, []);
 
   // hidden shortcut to open the council admin portal: ctrl+shift+a
   useEffect(() => {
@@ -104,6 +155,40 @@ export default function App() {
         onClose={() => setIsAdminOpen(false)}
         onShowToast={showToast}
       />
+
+      {/* low-FPS Lite Mode suggestion banner for borderline devices */}
+      {showLiteSuggestion && (
+        <div
+          role="status"
+          className="fixed bottom-6 left-6 z-[60] max-w-xs p-3.5 rounded-2xl bg-[#0e071c]/95 border border-[#FFD700]/45 shadow-[0_8px_30px_rgba(0,0,0,0.75)] backdrop-blur-xl text-xs font-mono space-y-2.5"
+        >
+          <div className="text-slate-200 leading-relaxed">
+            Lower frame rate detected. Switch to <span className="text-[#FFD700] font-bold">CODX Lite</span> for smoother performance?
+          </div>
+          <div className="flex items-center gap-2">
+            <a
+              href="/lite/index.html"
+              className="flex-1 py-1.5 px-3 rounded-lg bg-[#FFD700] text-[#0a0414] font-bold text-center hover:brightness-110 transition-all"
+            >
+              Switch to Lite
+            </a>
+            <button
+              type="button"
+              onClick={() => {
+                try {
+                  sessionStorage.setItem('codx_site_mode', 'full');
+                } catch {
+                  // ignore storage errors
+                }
+                setShowLiteSuggestion(false);
+              }}
+              className="py-1.5 px-3 rounded-lg bg-white/[0.06] hover:bg-white/[0.12] border border-white/10 text-slate-300 cursor-pointer"
+            >
+              Stay in 3D
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* feedback toast */}
       {toastVisible && (

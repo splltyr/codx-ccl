@@ -448,6 +448,7 @@ I consent and grant permission for my application details to be processed by COD
             <a href="#about" className="hover:text-white transition-colors">About</a>
             <a href="#tracks" className="hover:text-white transition-colors">Programs</a>
             <a href="#council" className="hover:text-white transition-colors">Officers</a>
+            <a href="/lite/index.html" className="text-[#FFD700] hover:underline transition-colors">Lite Version</a>
             <button
               type="button"
               onClick={() => {

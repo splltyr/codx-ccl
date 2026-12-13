@@ -339,7 +339,7 @@ export default function RocketIntroSequence({ onComplete }) {
       initial={{ opacity: 1 }}
       exit={{ opacity: 0, transition: { duration: 0.6, ease: 'easeInOut' } }}
       style={{ opacity: masterOpacity }}
-      className="fixed inset-0 z-50 bg-[#0a0414] text-white flex items-center justify-center overflow-hidden select-none touch-none overscroll-none"
+      className="fixed inset-0 z-[70] bg-[#0a0414] text-white flex items-center justify-center overflow-hidden select-none touch-none overscroll-none"
     >
       {/* Background Starfield Canvas */}
       <canvas ref={canvasRef} className="absolute inset-0 block pointer-events-none" />

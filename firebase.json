@@ -8,6 +8,14 @@
     ],
     "rewrites": [
       {
+        "source": "/lite",
+        "destination": "/lite/index.html"
+      },
+      {
+        "source": "/lite/",
+        "destination": "/lite/index.html"
+      },
+      {
         "source": "**",
         "destination": "/index.html"
       }

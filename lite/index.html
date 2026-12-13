@@ -1,0 +1,325 @@
+<!DOCTYPE html>
+<html lang="en-US">
+    <head>
+        <meta charset="UTF-8" />
+        <link rel="icon" type="image/png" href="/lite/src/assets/CODX.png" />
+        <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+        <title>CODX Lite | Collective of Digital Xplorers - FEU Diliman</title>
+        <meta name="description" content="Lightweight official website, PFP generator, and student portal for CODX (Collective of Digital Xplorers) at FEU Diliman." />
+        <!-- Google Fonts: Space Grotesk, Outfit, JetBrains Mono -->
+        <link rel="preconnect" href="https://fonts.googleapis.com">
+        <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+        <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;600;700&family=Outfit:wght@300;400;600;700&family=Space+Grotesk:wght@500;700&display=swap" rel="stylesheet">
+        <link rel="stylesheet" href="/lite/src/css/mainpage.css">
+    </head>
+    <body>
+    <div id="lite-auto-banner" class="lite-auto-banner" hidden>
+        <span>CODX Lite Mode was automatically enabled for smoother performance on your device.</span>
+        <div class="lite-auto-actions">
+            <a href="/?mode=full">Open Full 3D Site Anyway</a>
+            <button type="button" id="lite-auto-dismiss" aria-label="Dismiss notice">✕</button>
+        </div>
+    </div>
+
+    <div class="whole-body-container">
+
+        <!-- navbar -->
+        <nav class="navbar" aria-label="Lite Site Navigation">
+            <ul class="navbar-items">
+                <li><a href="#home">Home</a></li>
+                <li><a href="#about">About</a></li>
+                <li><a href="#tracks">Programs</a></li>
+                <li><a href="#pfp">PFP Frame</a></li>
+                <li><a href="#leadership">Officers</a></li>
+                <li><a href="#apply">Join Us</a></li>
+                <li>
+                    <button type="button" id="lite-audio-toggle" class="navbar-btn-item" title="Toggle Christmas Music">
+                        Xmas Music
+                    </button>
+                </li>
+                <li>
+                    <button type="button" id="lite-nav-admin-btn" class="navbar-btn-item" title="Open Officer Admin Portal">
+                        Admin
+                    </button>
+                </li>
+                <li><a href="/?mode=full" class="nav-3d-switch" title="Switch to Full 3D WebGL Version">3D Full Site</a></li>
+            </ul>
+        </nav>
+
+        <!-- HEADER -->
+        <section class="top-section" id="home">
+            <header class="header">
+                <span class="lite-badge">CODX LITE EDITION • LOW-SPEC FRIENDLY</span>
+                <h1 class="main-header">FEU DILIMAN CODX</h1>
+                <p class="subheader-text">Collective of Digital Xplorers at FEU Diliman. Uniting Tamaraw builders across software engineering, creative media, AI, and cybersecurity.</p>
+            </header>
+        </section>
+
+        <!-- 1st section: About -->
+        <section class="section-spliter" id="about">
+            <div class="section">
+                <h2 class="section-header">THE 2ND GENERATION OF APD. FEU DILIMAN.</h2>
+                <p class="subheader-text">Born from the legacy of APD, the Collective of Digital Xplorers (CODX) is the flagship student technology organization at FEU Diliman, empowering Tamaraws across software engineering, AI, creative design, and cybersecurity.</p>
+            </div>
+            <div class="box-content">
+                <div>
+                    <p class="box-small">APD HERITAGE</p>
+                </div>
+                <h2 class="box-header">Pioneering Technical Excellence at FEU Diliman</h2>
+                <p class="box-text">CODX unites ambitious student builders, designers, and engineers to collaborate on real-world projects, competitive hackathons, and industry-grade technology tracks.</p>
+            </div>
+            <div class="box1-cluster">
+                <div class="box-about">
+                    <div class="image">
+                        <img src="/lite/src/assets/CODX.png" alt="CODX Emblem" style="width: 60px">
+                    </div>
+                    <h3 class="box-header-small">Engineering Rigor</h3>
+                    <p class="box-text-small">Building production-grade web systems, cloud infrastructure, and modern student toolkits.</p>
+                </div>
+                <div class="box-about">
+                    <div class="image">
+                        <img src="/lite/src/assets/CODX.png" alt="CODX Emblem" style="width: 60px">
+                    </div>
+                    <h3 class="box-header-small">Intelligent AI</h3>
+                    <p class="box-text-small">Exploring machine learning, neural architectures, and student-built software agents.</p>
+                </div>
+                <div class="box-about">
+                    <div class="image">
+                        <img src="/lite/src/assets/CODX.png" alt="CODX Emblem" style="width: 60px">
+                    </div>
+                    <h3 class="box-header-small">Creative Media &amp; UI/UX</h3>
+                    <p class="box-text-small">Designing modern web interfaces, brand visuals, game environments, and digital media.</p>
+                </div>
+                <div class="box-about">
+                    <div class="image">
+                        <img src="/lite/src/assets/CODX.png" alt="CODX Emblem" style="width: 60px">
+                    </div>
+                    <h3 class="box-header-small">Tamaraw Community</h3>
+                    <p class="box-text-small">Mentorship, collaborative open-source sprints, and peer-to-peer coding workshops.</p>
+                </div>
+            </div>
+        </section>
+
+        <!-- section 2: Live-Synced Degree Programs & Articles -->
+        <section class="section-spliter" id="tracks">
+            <div class="section">
+                <h2 class="section-header">DEGREE PROGRAMS &amp; SPECIALIZATIONS</h2>
+                <p class="page-text">Official degree offerings, technical tracks, and announcements under the College of Computer Studies at FEU Diliman.</p>
+            </div>
+            <div id="lite-tracks-cluster" class="box2-cluster"></div>
+        </section>
+
+        <!-- section 3: Live-Synced PFP Generator Foundation -->
+        <section class="section-spliter" id="pfp">
+            <div class="section">
+                <h2 class="section-header">PFP FRAME GENERATOR</h2>
+                <p class="page-text">Upload your photo, select an official CODX frame, and download your customized avatar for Discord, GitHub, and social profiles.</p>
+            </div>
+
+            <div class="pfp-lite-studio">
+                <div class="pfp-lite-panel pfp-lite-preview-panel">
+                    <div class="pfp-lite-canvas-wrap">
+                        <canvas
+                            id="pfp-lite-canvas"
+                            class="pfp-lite-canvas"
+                            width="600"
+                            height="600"
+                            aria-label="Avatar preview canvas"
+                            title="Click to upload photo"
+                        ></canvas>
+                        <div id="pfp-lite-hint" class="pfp-lite-hint" hidden>
+                            DRAG TO PAN • SCROLL TO ZOOM
+                        </div>
+                    </div>
+
+                    <div class="pfp-lite-controls">
+                        <div id="pfp-lite-zoom-bar" class="pfp-lite-zoom-bar" hidden>
+                            <span>SCALE</span>
+                            <span id="pfp-lite-zoom-val" class="pfp-lite-zoom-value">1.00x</span>
+                            <input
+                                id="pfp-lite-zoom-slider"
+                                class="pfp-lite-zoom-slider"
+                                type="range"
+                                min="0.5"
+                                max="3"
+                                step="0.05"
+                                value="1"
+                                aria-label="Zoom scale"
+                            />
+                            <button type="button" id="pfp-lite-reset-btn" class="pfp-lite-reset-btn" title="Reset position and zoom">
+                                RESET
+                            </button>
+                        </div>
+
+                        <input
+                            id="pfp-lite-file-input"
+                            type="file"
+                            accept="image/*"
+                            hidden
+                        />
+
+                        <button type="button" id="pfp-lite-upload-btn" class="pfp-lite-btn-primary">
+                            UPLOAD YOUR PHOTO
+                        </button>
+                    </div>
+                </div>
+
+                <div class="pfp-lite-panel">
+                    <div class="pfp-lite-frames-header">
+                        <h3 class="pfp-lite-frames-title">OFFICIAL EVENT &amp; ORG FRAMES</h3>
+                        <span id="pfp-lite-frames-count" class="pfp-lite-frames-count">0 AVAILABLE</span>
+                    </div>
+
+                    <div
+                        id="pfp-lite-frames-list"
+                        class="pfp-lite-frames-list"
+                        role="radiogroup"
+                        aria-label="Official CODX Frames"
+                    ></div>
+
+                    <button type="button" id="pfp-lite-download-btn" class="pfp-lite-btn-primary">
+                        DOWNLOAD HD PFP
+                    </button>
+                    <p class="pfp-lite-export-note">
+                        Exports a high-resolution 600x600 PNG with transparent frame.
+                    </p>
+                    <p id="pfp-lite-status" class="pfp-lite-status" role="status" aria-live="polite"></p>
+                </div>
+            </div>
+        </section>
+
+        <!-- section 4: Live-Synced Officer Directory -->
+        <section class="section-spliter" id="leadership">
+            <div class="section">
+                <h2 class="section-header">OFFICERS &amp; LEADERSHIP</h2>
+                <p class="page-text">Meet the official Executive Board, Directors, and Committee Officers leading technology, creatives, media, and student programs at FEU Diliman.</p>
+            </div>
+
+            <div class="lite-dir-controls">
+                <div id="lite-dir-filters" class="lite-filter-pills" role="group" aria-label="Filter officers"></div>
+                <input
+                    type="text"
+                    id="lite-dir-search"
+                    class="lite-search-input"
+                    placeholder="Search name, role, committee..."
+                    aria-label="Search officers"
+                />
+            </div>
+
+            <div id="lite-exec-cluster" class="executive-cluster"></div>
+            <div id="lite-comm-cluster" class="box3-cluster"></div>
+        </section>
+
+        <!-- section 5: Live-Synced Student Membership Application -->
+        <section class="section-spliter" id="apply">
+            <div class="section">
+                <h2 class="section-header">JOIN THE COLLECTIVE. STUDENT APPLICATION.</h2>
+                <p class="page-text">Apply to become a member of CODX at FEU Diliman. Collaborate on real-world engineering projects, workshops, and student tech tracks.</p>
+            </div>
+            <div class="form-cluster">
+                <div class="box4-apply">
+                    <h3 class="box-header-small">STUDENT MEMBERSHIP APPLICATION</h3>
+                    <div id="lite-apply-form-wrap" class="form-container">
+                        <form id="lite-apply-form">
+                            <div class="form-row">
+                                <div class="form-group">
+                                    <label class="sign-text" for="lite-app-name">Full Name *</label>
+                                    <input type="text" id="lite-app-name" placeholder="e.g. Juan dela Cruz" required>
+                                </div>
+                                <div class="form-group">
+                                    <label class="sign-text" for="lite-app-email">Email Address *</label>
+                                    <input type="email" id="lite-app-email" placeholder="juan.delacruz@feudiliman.edu.ph" required>
+                                </div>
+                            </div>
+                            <div class="form-row">
+                                <div class="form-group">
+                                    <label class="sign-text" for="lite-app-nickname">Nickname *</label>
+                                    <input type="text" id="lite-app-nickname" placeholder="e.g. Juan / Johnny" required>
+                                </div>
+                                <div class="form-group">
+                                    <label class="sign-text" for="lite-app-year">Year Level</label>
+                                    <select id="lite-app-year" required>
+                                        <option value="Freshman (1st Year)">Freshman (1st Year)</option>
+                                        <option value="Sophomore (2nd Year)">Sophomore (2nd Year)</option>
+                                        <option value="Junior (3rd Year)">Junior (3rd Year)</option>
+                                        <option value="Senior (4th Year)">Senior (4th Year)</option>
+                                        <option value="5th Year">5th Year</option>
+                                    </select>
+                                </div>
+                            </div>
+                            <div class="form-group">
+                                <label class="sign-text" for="lite-app-track">Preferred Committee / Track</label>
+                                <select id="lite-app-track" required></select>
+                            </div>
+                            <div class="form-group">
+                                <label class="sign-text" for="lite-app-interest">Statement of Interest / Goals</label>
+                                <textarea id="lite-app-interest" rows="3" placeholder="Tell us about your interests, technical projects, or what you hope to build with CODX..."></textarea>
+                            </div>
+                            <label class="lite-consent-row">
+                                <input type="checkbox" id="lite-app-consent" required />
+                                <span>I grant permission for my student application details to be forwarded to the official CODX email (<strong style="color: gold;">codx@feudiliman.edu.ph</strong>). *</span>
+                            </label>
+                            <button type="submit" id="lite-apply-submit">SUBMIT APPLICATION</button>
+                        </form>
+                    </div>
+
+                    <div id="lite-pass-wrap" class="lite-pass-card" hidden></div>
+                </div>
+
+                <div class="box4-apply">
+                    <div class="card-text">
+                        <h3>FEU Diliman Campus</h3>
+                        <p>Don Fabian St, Commonwealth, Quezon City</p>
+                    </div>
+                    <div class="card-text">
+                        <h3>CODX Student Discord</h3>
+                        <p>Connect with fellow student developers and officers</p>
+                    </div>
+                    <div class="card-text">
+                        <h3>Official Email</h3>
+                        <p>codx@feudiliman.edu.ph</p>
+                    </div>
+                </div>
+            </div>
+        </section>
+
+        <footer class="lite-footer">
+            <span>© 2026 CODX • COLLECTIVE OF DIGITAL XPLORERS • FEU DILIMAN (LITE EDITION)</span>
+            <a href="/?mode=full">Switch to Full 3D Experience</a>
+            <button
+                type="button"
+                id="lite-footer-admin-btn"
+                class="lite-admin-btn lite-admin-btn-secondary"
+                style="margin-left: 12px;"
+            >
+                Officer Login
+            </button>
+        </footer>
+    </div>
+
+    <!-- Correlated CODX Admin Dashboard Modal -->
+    <div id="lite-admin-backdrop" class="lite-admin-backdrop" role="dialog" aria-modal="true" aria-labelledby="lite-admin-heading" hidden>
+        <div class="lite-admin-modal">
+            <div class="lite-admin-header">
+                <div>
+                    <h3 id="lite-admin-heading" class="lite-admin-title">CODX ADMIN DASHBOARD (LITE)</h3>
+                    <div id="lite-admin-sub" class="lite-admin-sub">Officer Authentication Required</div>
+                </div>
+                <div style="display: flex; gap: 8px; align-items: center;">
+                    <button type="button" id="lite-admin-logout-btn" class="lite-admin-btn lite-admin-btn-danger" hidden>
+                        LOGOUT
+                    </button>
+                    <button type="button" id="lite-admin-close-btn" class="lite-admin-btn lite-admin-btn-secondary" aria-label="Close Admin Portal">
+                        CLOSE ✕
+                    </button>
+                </div>
+            </div>
+            <div id="lite-admin-body" class="lite-admin-body"></div>
+        </div>
+    </div>
+
+    <div id="lite-toast" class="lite-toast" role="status" aria-live="polite" hidden></div>
+
+    <script type="module" src="/src/lite/liteMain.js"></script>
+    </body>
+</html>

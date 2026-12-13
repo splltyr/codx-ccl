@@ -4,7 +4,8 @@ import {
   VolumeX, 
   Menu, 
   X, 
-  Lock
+  Lock,
+  Feather
 } from 'lucide-react';
 import { cyberAudio } from '../utils/audioSynth';
 
@@ -122,6 +123,16 @@ export default function Navbar({ onOpenAdmin, onOpenJoinModal }) {
 
           {/* Right Action Items */}
           <div className="hidden sm:flex items-center gap-2.5">
+            {/* lite version switcher for weaker devices */}
+            <a
+              href="/lite/index.html"
+              title="Open CODX Lite Version (for weaker devices)"
+              className="min-h-[44px] px-3 rounded-xl bg-white/[0.03] border border-white/10 hover:border-[#FFD700]/50 text-slate-300 hover:text-[#FFD700] transition-all text-xs font-mono flex items-center justify-center gap-1.5"
+            >
+              <Feather className="w-3.5 h-3.5 text-[#FFD700]" aria-hidden="true" />
+              <span className="text-[11px] font-semibold">LITE</span>
+            </a>
+
             {/* audio toggle */}
             <button
               onClick={handleAudioToggle}
@@ -131,12 +142,12 @@ export default function Navbar({ onOpenAdmin, onOpenJoinModal }) {
               {isAudioActive ? (
                 <>
                   <Volume2 className="w-4 h-4 text-[#FFD700] animate-pulse" aria-hidden="true" />
-                  <span className="text-[11px] text-[#FFD700] hidden lg:inline">SOUND ON</span>
+                  <span className="text-[11px] text-[#FFD700] hidden lg:inline">XMAS ON</span>
                 </>
               ) : (
                 <>
                   <VolumeX className="w-4 h-4 text-slate-400" aria-hidden="true" />
-                  <span className="text-[11px] text-slate-400 hidden lg:inline">SOUND OFF</span>
+                  <span className="text-[11px] text-slate-400 hidden lg:inline">XMAS MUSIC</span>
                 </>
               )}
             </button>
@@ -218,6 +229,14 @@ export default function Navbar({ onOpenAdmin, onOpenJoinModal }) {
             >
               JOIN CODX
             </button>
+            <a
+              href="/lite/index.html"
+              onClick={() => setIsMobileMenuOpen(false)}
+              className="w-full min-h-[40px] rounded-xl bg-white/[0.03] border border-[#FFD700]/30 font-mono text-xs text-[#FFD700] flex items-center justify-center gap-2"
+            >
+              <Feather className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>Lite Version (Low-Spec)</span>
+            </a>
             <button
               onClick={() => {
                 setIsMobileMenuOpen(false);
