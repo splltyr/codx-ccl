@@ -423,6 +423,19 @@ I consent and grant permission for my application details to be processed by COD
                   <div className="text-[11px] text-slate-400">codx@feudiliman.edu.ph</div>
                 </div>
               </div>
+
+              <a
+                href="https://www.facebook.com/FEUD.CODX"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="p-3.5 rounded-xl bg-white/[0.02] hover:bg-white/[0.06] border border-white/[0.06] hover:border-[#FFD700]/40 flex items-center gap-3 transition-all"
+              >
+                <ShieldCheck className="w-4 h-4 text-[#FFD700] shrink-0" aria-hidden="true" />
+                <div>
+                  <div className="text-white font-bold text-xs">Official Facebook Page</div>
+                  <div className="text-[11px] text-[#FFD700]">facebook.com/FEUD.CODX</div>
+                </div>
+              </a>
             </div>
           </motion.div>
 
@@ -447,6 +460,7 @@ I consent and grant permission for my application details to be processed by COD
           <div className="flex flex-wrap items-center justify-center sm:justify-end gap-5 text-[11px] text-slate-400">
             <a href="#about" className="hover:text-white transition-colors">About</a>
             <a href="#tracks" className="hover:text-white transition-colors">Programs</a>
+            <a href="#events" className="hover:text-white transition-colors">Events</a>
             <a href="#council" className="hover:text-white transition-colors">Officers</a>
             <a href="/lite/index.html" className="text-[#FFD700] hover:underline transition-colors">Lite Version</a>
             <button

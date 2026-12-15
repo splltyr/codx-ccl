@@ -20,7 +20,7 @@ export default function Navbar({ onOpenAdmin, onOpenJoinModal }) {
       setIsScrolled(window.scrollY > 20);
 
       // Section spy to highlight current active navbar item
-      const sections = ['hero', 'about', 'tracks', 'pfp-forge', 'council', 'contact'];
+      const sections = ['hero', 'about', 'tracks', 'events', 'pfp-forge', 'council', 'contact'];
       const scrollPosition = window.scrollY + 200;
 
       for (let i = sections.length - 1; i >= 0; i--) {
@@ -49,6 +49,7 @@ export default function Navbar({ onOpenAdmin, onOpenJoinModal }) {
     { id: 'hero', label: 'Home' },
     { id: 'about', label: 'About' },
     { id: 'tracks', label: 'Programs' },
+    { id: 'events', label: 'Events' },
     { id: 'pfp-forge', label: 'PFP Frame' },
     { id: 'council', label: 'Officers' },
     { id: 'contact', label: 'Join Us' },

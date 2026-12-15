@@ -68,23 +68,27 @@ export default function AdminPortal({ isOpen, onClose, onShowToast }) {
     description: ''
   });
 
-  // Tab 2: Article Form State
-  const [editingArticle, setEditingArticle] = useState(null);
-  const [articleForm, setArticleForm] = useState({
+  // Tab 2: Article & Event Form State + @FEUD.CODX Batch Importer
+  const DEFAULT_ARTICLE_FORM = {
     title: '',
-    category: 'Hackathon',
-    badge: 'FEU DILIMAN',
-    date: 'NOV 2026',
-    author: 'CODX Dev Team',
-    readTime: '3 min read',
+    category: 'Announcement',
+    badge: '@FEUD.CODX',
+    date: 'DEC 2026',
+    location: '',
+    author: 'CODX FEU Diliman',
+    readTime: '2 min read',
     excerpt: '',
     content: '',
     imageUrl: '',
-    tags: 'FEU, Hackathon',
+    tags: 'CODX, FEUDiliman',
     linkUrl: '',
     linkLabel: 'VIEW DETAILS',
-    facebookUrl: ''
-  });
+    facebookUrl: 'https://www.facebook.com/FEUD.CODX'
+  };
+  const [editingArticle, setEditingArticle] = useState(null);
+  const [articleForm, setArticleForm] = useState(DEFAULT_ARTICLE_FORM);
+  const [fbBatchText, setFbBatchText] = useState('');
+  const [isImportingFb, setIsImportingFb] = useState(false);
 
   // Tab 3: Officer / Team Form State
   const [editingMember, setEditingMember] = useState(null);
@@ -236,28 +240,37 @@ export default function AdminPortal({ isOpen, onClose, onShowToast }) {
 
     if (editingArticle) {
       await firebaseData.updateArticle(editingArticle.id, payload);
-      if (onShowToast) onShowToast('Article updated in Firestore.');
+      if (onShowToast) onShowToast('Article / Event updated in Firestore.');
     } else {
       await firebaseData.addArticle(payload);
-      if (onShowToast) onShowToast('New article published to community feed!');
+      if (onShowToast) onShowToast('New article / event published to Main & Lite sites!');
     }
 
     setEditingArticle(null);
-    setArticleForm({
-      title: '',
-      category: 'Hackathon',
-      badge: 'FEU DILIMAN',
-      date: 'NOV 2026',
-      author: 'CODX Dev Team',
-      readTime: '3 min read',
-      excerpt: '',
-      content: '',
-      imageUrl: '',
-      tags: 'FEU, Hackathon',
-      linkUrl: '',
-      linkLabel: 'VIEW DETAILS',
-      facebookUrl: ''
-    });
+    setArticleForm(DEFAULT_ARTICLE_FORM);
+  };
+
+  const handleBatchImportFacebook = async (e) => {
+    e.preventDefault();
+    const raw = fbBatchText.trim();
+    if (!raw) return;
+    cyberAudio.playClick();
+    setIsImportingFb(true);
+    try {
+      const parsed = firebaseData.parseFacebookPostsText(raw, 'https://www.facebook.com/FEUD.CODX');
+      if (parsed.length === 0) {
+        if (onShowToast) onShowToast('No valid post text found to import.');
+        return;
+      }
+      await firebaseData.importArticlesBatch(parsed);
+      setFbBatchText('');
+      cyberAudio.playChime(659.25, 0.35);
+      if (onShowToast) {
+        onShowToast(`Imported ${parsed.length} @FEUD.CODX post(s) one by one into Firestore!`);
+      }
+    } finally {
+      setIsImportingFb(false);
+    }
   };
 
   const handleDeleteArticle = async (id, title) => {
@@ -768,187 +781,252 @@ export default function AdminPortal({ isOpen, onClose, onShowToast }) {
               {activeTab === 'articles' && (
                 <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
                   
-                  {/* Article Form */}
-                  <div className="lg:col-span-5 glass-card p-5 sm:p-6 rounded-2xl border border-white/10">
-                    <h4 className="font-mono text-xs font-bold text-white mb-4 flex items-center justify-between">
-                      <span>{editingArticle ? 'EDIT ARTICLE & EVENT' : 'PUBLISH NEW ARTICLE / EVENT'}</span>
-                      {editingArticle && (
-                        <button
-                          onClick={() => {
-                            setEditingArticle(null);
-                            setArticleForm({
-                              title: '',
-                              category: 'Hackathon',
-                              badge: 'FEU DILIMAN',
-                              date: 'NOV 2026',
-                              author: 'CODX Dev Team',
-                              readTime: '3 min read',
-                              excerpt: '',
-                              content: '',
-                              imageUrl: '',
-                              tags: 'FEU, Hackathon',
-                              linkUrl: '',
-                              linkLabel: 'VIEW DETAILS',
-                              facebookUrl: ''
-                            });
-                          }}
-                          className="text-[11px] text-amber-300 hover:underline font-mono"
-                        >
-                          Cancel Edit
-                        </button>
-                      )}
-                    </h4>
-
-                    <form onSubmit={handleSaveArticle} className="space-y-3.5 text-xs font-mono">
-                      
-                      {/* Image Upload or URL */}
-                      <div>
-                        <label className="text-slate-300 block mb-1 font-medium">ARTICLE COVER IMAGE:</label>
-                        <input
-                          ref={articleFileInputRef}
-                          type="file"
-                          accept="image/*"
-                          onChange={handleArticleImageUpload}
-                          className="hidden"
-                          id="art-file-upload"
-                        />
-                        <div className="flex gap-2 mb-2">
+                  {/* Left Column: Publish Form + @FEUD.CODX Multi-Post Importer */}
+                  <div className="lg:col-span-5 space-y-5">
+                    <div className="glass-card p-5 sm:p-6 rounded-2xl border border-white/10">
+                      <h4 className="font-mono text-xs font-bold text-white mb-4 flex items-center justify-between">
+                        <span>{editingArticle ? 'EDIT ARTICLE / EVENT' : 'PUBLISH NEW ARTICLE / EVENT'}</span>
+                        {editingArticle && (
                           <button
                             type="button"
-                            onClick={() => articleFileInputRef.current?.click()}
-                            className="flex-1 min-h-[44px] py-2 px-3 rounded-xl bg-white/[0.04] hover:bg-white/[0.08] border border-white/10 text-slate-200 flex items-center justify-center gap-2 transition-all active:scale-[0.98]"
+                            onClick={() => {
+                              setEditingArticle(null);
+                              setArticleForm(DEFAULT_ARTICLE_FORM);
+                            }}
+                            className="text-[11px] text-amber-300 hover:underline font-mono cursor-pointer"
                           >
-                            <Upload className="w-4 h-4 text-purple-400" aria-hidden="true" />
-                            <span>UPLOAD IMAGE FILE</span>
+                            Cancel Edit
                           </button>
-                        </div>
-                        <input
-                          type="text"
-                          value={articleForm.imageUrl}
-                          onChange={(e) => setArticleForm({ ...articleForm, imageUrl: e.target.value })}
-                          placeholder="or paste image URL / asset path (leave blank for solid matte)"
-                          className="glass-input w-full px-3 py-2 rounded-xl min-h-[40px] text-[11px]"
-                        />
-                      </div>
+                        )}
+                      </h4>
 
-                      {/* Title */}
-                      <div>
-                        <label htmlFor="art-title" className="text-slate-300 block mb-1">TITLE:</label>
-                        <input
-                          id="art-title"
-                          type="text"
-                          required
-                          value={articleForm.title}
-                          onChange={(e) => setArticleForm({ ...articleForm, title: e.target.value })}
-                          placeholder="e.g. Tamaraw Hackathon 2026"
-                          className="glass-input w-full px-3 py-2 rounded-xl min-h-[44px]"
-                        />
-                      </div>
-
-                      {/* Category & Date */}
-                      <div className="grid grid-cols-2 gap-3">
+                      <form onSubmit={handleSaveArticle} className="space-y-3.5 text-xs font-mono">
+                        
+                        {/* Image Upload or URL */}
                         <div>
-                          <label htmlFor="art-cat" className="text-slate-300 block mb-1">CATEGORY:</label>
-                          <select
-                            id="art-cat"
-                            value={articleForm.category}
-                            onChange={(e) => setArticleForm({ ...articleForm, category: e.target.value })}
-                            className="glass-input w-full px-3 py-2 rounded-xl bg-[#120a22] min-h-[44px]"
-                          >
-                            <option value="Academic Program Spotlight">Academic Program Spotlight</option>
-                            <option value="Hackathon">Hackathon</option>
-                            <option value="Workshop">Workshop</option>
-                            <option value="Keynote">Keynote</option>
-                            <option value="Community">Community</option>
-                          </select>
-                        </div>
-                        <div>
-                          <label htmlFor="art-date" className="text-slate-300 block mb-1">DATE / TIMEFRAME:</label>
+                          <label className="text-slate-300 block mb-1 font-medium">COVER / PUBMAT IMAGE:</label>
                           <input
-                            id="art-date"
+                            ref={articleFileInputRef}
+                            type="file"
+                            accept="image/*"
+                            onChange={handleArticleImageUpload}
+                            className="hidden"
+                            id="art-file-upload"
+                          />
+                          <div className="flex gap-2 mb-2">
+                            <button
+                              type="button"
+                              onClick={() => articleFileInputRef.current?.click()}
+                              className="flex-1 min-h-[42px] py-2 px-3 rounded-xl bg-white/[0.04] hover:bg-white/[0.08] border border-white/10 text-slate-200 flex items-center justify-center gap-2 transition-all active:scale-[0.98] cursor-pointer"
+                            >
+                              <Upload className="w-4 h-4 text-purple-400" aria-hidden="true" />
+                              <span>UPLOAD IMAGE FILE</span>
+                            </button>
+                          </div>
+                          <input
+                            type="text"
+                            value={articleForm.imageUrl}
+                            onChange={(e) => setArticleForm({ ...articleForm, imageUrl: e.target.value })}
+                            placeholder="or paste image URL / asset path (optional)"
+                            className="glass-input w-full px-3 py-2 rounded-xl min-h-[40px] text-[11px]"
+                          />
+                        </div>
+
+                        {/* Title */}
+                        <div>
+                          <label htmlFor="art-title" className="text-slate-300 block mb-1">HEADLINE / EVENT TITLE:</label>
+                          <input
+                            id="art-title"
                             type="text"
                             required
-                            value={articleForm.date}
-                            onChange={(e) => setArticleForm({ ...articleForm, date: e.target.value })}
-                            placeholder="NOV 14-16, 2026"
+                            value={articleForm.title}
+                            onChange={(e) => setArticleForm({ ...articleForm, title: e.target.value })}
+                            placeholder="e.g. CODX General Assembly 2026"
                             className="glass-input w-full px-3 py-2 rounded-xl min-h-[44px]"
                           />
                         </div>
-                      </div>
 
-                      {/* Facebook Link & External Link Inputs */}
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                        {/* Category & Date */}
+                        <div className="grid grid-cols-2 gap-3">
+                          <div>
+                            <label htmlFor="art-cat" className="text-slate-300 block mb-1">CATEGORY:</label>
+                            <select
+                              id="art-cat"
+                              value={articleForm.category}
+                              onChange={(e) => setArticleForm({ ...articleForm, category: e.target.value })}
+                              className="glass-input w-full px-3 py-2 rounded-xl bg-[#120a22] min-h-[44px]"
+                            >
+                              <option value="Announcement">Announcement</option>
+                              <option value="Event">Event</option>
+                              <option value="Facebook Post">Facebook Post</option>
+                              <option value="Article">Article</option>
+                              <option value="Workshop">Workshop</option>
+                              <option value="Hackathon">Hackathon</option>
+                              <option value="Community">Community</option>
+                            </select>
+                          </div>
+                          <div>
+                            <label htmlFor="art-date" className="text-slate-300 block mb-1">DATE / SCHEDULE:</label>
+                            <input
+                              id="art-date"
+                              type="text"
+                              required
+                              value={articleForm.date}
+                              onChange={(e) => setArticleForm({ ...articleForm, date: e.target.value })}
+                              placeholder="DEC 15, 2026"
+                              className="glass-input w-full px-3 py-2 rounded-xl min-h-[44px]"
+                            />
+                          </div>
+                        </div>
+
+                        {/* Badge, Author & Venue */}
+                        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                          <div>
+                            <label htmlFor="art-badge" className="text-slate-300 block mb-1">BADGE:</label>
+                            <input
+                              id="art-badge"
+                              type="text"
+                              value={articleForm.badge || ''}
+                              onChange={(e) => setArticleForm({ ...articleForm, badge: e.target.value })}
+                              placeholder="@FEUD.CODX"
+                              className="glass-input w-full px-3 py-2 rounded-xl min-h-[40px] text-[11px]"
+                            />
+                          </div>
+                          <div>
+                            <label htmlFor="art-author" className="text-slate-300 block mb-1">AUTHOR / SOURCE:</label>
+                            <input
+                              id="art-author"
+                              type="text"
+                              value={articleForm.author || ''}
+                              onChange={(e) => setArticleForm({ ...articleForm, author: e.target.value })}
+                              placeholder="CODX FEU Diliman"
+                              className="glass-input w-full px-3 py-2 rounded-xl min-h-[40px] text-[11px]"
+                            />
+                          </div>
+                          <div>
+                            <label htmlFor="art-location" className="text-slate-300 block mb-1">VENUE (OPTIONAL):</label>
+                            <input
+                              id="art-location"
+                              type="text"
+                              value={articleForm.location || ''}
+                              onChange={(e) => setArticleForm({ ...articleForm, location: e.target.value })}
+                              placeholder="FEU Diliman"
+                              className="glass-input w-full px-3 py-2 rounded-xl min-h-[40px] text-[11px]"
+                            />
+                          </div>
+                        </div>
+
+                        {/* Facebook Link & External Link Inputs */}
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                          <div>
+                            <label htmlFor="art-fb-url" className="text-slate-300 block mb-1">FACEBOOK POST URL:</label>
+                            <input
+                              id="art-fb-url"
+                              type="url"
+                              value={articleForm.facebookUrl || ''}
+                              onChange={(e) => setArticleForm({ ...articleForm, facebookUrl: e.target.value })}
+                              placeholder="https://www.facebook.com/FEUD.CODX"
+                              className="glass-input w-full px-3 py-2 rounded-xl min-h-[42px] text-[11px]"
+                            />
+                          </div>
+                          <div>
+                            <label htmlFor="art-link-url" className="text-slate-300 block mb-1">ACTION / REG LINK (OPT):</label>
+                            <input
+                              id="art-link-url"
+                              type="text"
+                              value={articleForm.linkUrl || ''}
+                              onChange={(e) => setArticleForm({ ...articleForm, linkUrl: e.target.value })}
+                              placeholder="https://... or #contact"
+                              className="glass-input w-full px-3 py-2 rounded-xl min-h-[42px] text-[11px]"
+                            />
+                          </div>
+                        </div>
+
+                        {/* Excerpt */}
                         <div>
-                          <label htmlFor="art-fb-url" className="text-slate-300 block mb-1">FACEBOOK POST / LINK URL:</label>
-                          <input
-                            id="art-fb-url"
-                            type="url"
-                            value={articleForm.facebookUrl || ''}
-                            onChange={(e) => setArticleForm({ ...articleForm, facebookUrl: e.target.value })}
-                            placeholder="https://facebook.com/..."
-                            className="glass-input w-full px-3 py-2 rounded-xl min-h-[44px] text-[11px]"
+                          <label htmlFor="art-excerpt" className="text-slate-300 block mb-1">SHORT SUMMARY / EXCERPT:</label>
+                          <textarea
+                            id="art-excerpt"
+                            rows={2}
+                            required
+                            value={articleForm.excerpt}
+                            onChange={(e) => setArticleForm({ ...articleForm, excerpt: e.target.value })}
+                            placeholder="Brief summary shown on the article/event card..."
+                            className="glass-input w-full px-3 py-2 rounded-xl"
                           />
                         </div>
+
+                        {/* Full Scrollable Content */}
                         <div>
-                          <label htmlFor="art-link-url" className="text-slate-300 block mb-1">EXTERNAL / REPO LINK URL:</label>
-                          <input
-                            id="art-link-url"
-                            type="url"
-                            value={articleForm.linkUrl}
-                            onChange={(e) => setArticleForm({ ...articleForm, linkUrl: e.target.value })}
-                            placeholder="https://github.com/..."
-                            className="glass-input w-full px-3 py-2 rounded-xl min-h-[44px] text-[11px]"
+                          <label htmlFor="art-content" className="text-slate-300 block mb-1">FULL POST / ARTICLE CONTENT:</label>
+                          <textarea
+                            id="art-content"
+                            rows={4}
+                            value={articleForm.content}
+                            onChange={(e) => setArticleForm({ ...articleForm, content: e.target.value })}
+                            placeholder="Full Facebook caption or article body..."
+                            className="glass-input w-full px-3 py-2 rounded-xl"
                           />
                         </div>
-                      </div>
 
-                      {/* Excerpt */}
-                      <div>
-                        <label htmlFor="art-excerpt" className="text-slate-300 block mb-1">EXCERPT (SHORT DESCRIPTION):</label>
+                        {/* Tags */}
+                        <div>
+                          <label htmlFor="art-tags" className="text-slate-300 block mb-1">TAGS (COMMA-SEPARATED):</label>
+                          <input
+                            id="art-tags"
+                            type="text"
+                            value={articleForm.tags}
+                            onChange={(e) => setArticleForm({ ...articleForm, tags: e.target.value })}
+                            placeholder="CODX, FEUDiliman, TechWeek"
+                            className="glass-input w-full px-3 py-2 rounded-xl min-h-[42px]"
+                          />
+                        </div>
+
+                        <button
+                          type="submit"
+                          className="w-full min-h-[44px] py-2.5 rounded-xl btn-primary-purple font-mono text-xs font-bold tracking-wider transition-all mt-2 active:scale-[0.98] cursor-pointer"
+                        >
+                          {editingArticle ? 'UPDATE ARTICLE / EVENT' : 'PUBLISH ARTICLE / EVENT'}
+                        </button>
+                      </form>
+                    </div>
+
+                    {/* Batch @FEUD.CODX Facebook Posts Importer */}
+                    <div className="glass-card p-5 rounded-2xl border border-[#FFD700]/30 space-y-3 font-mono text-xs">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-bold text-[#FFD700] flex items-center gap-1.5">
+                          <FacebookIcon className="w-4 h-4 text-[#FFD700]" />
+                          <span>BATCH IMPORT @FEUD.CODX POSTS</span>
+                        </span>
+                        <a
+                          href="https://www.facebook.com/FEUD.CODX"
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="text-[10px] text-purple-300 hover:text-white underline"
+                        >
+                          Open @FEUD.CODX
+                        </a>
+                      </div>
+                      <p className="text-[11px] text-slate-300 leading-relaxed">
+                        Paste one or multiple Facebook post captions below (separate multiple posts with a line of <code className="text-[#FFD700]">---</code>). Optional lines like <code className="text-[#FFD700]">Date: ...</code>, <code className="text-[#FFD700]">URL: ...</code>, or <code className="text-[#FFD700]">Image: ...</code> are detected automatically and saved one by one to Firestore.
+                      </p>
+                      <form onSubmit={handleBatchImportFacebook} className="space-y-2.5">
                         <textarea
-                          id="art-excerpt"
-                          rows={2}
-                          required
-                          value={articleForm.excerpt}
-                          onChange={(e) => setArticleForm({ ...articleForm, excerpt: e.target.value })}
-                          placeholder="Brief summary shown on the card..."
-                          className="glass-input w-full px-3 py-2 rounded-xl"
+                          rows={5}
+                          value={fbBatchText}
+                          onChange={(e) => setFbBatchText(e.target.value)}
+                          placeholder={'Date: DEC 2026\nURL: https://www.facebook.com/FEUD.CODX/posts/...\nPaste full Facebook post caption here #CODX #FEUDiliman\n---\nPaste next Facebook post here...'}
+                          className="glass-input w-full px-3 py-2 rounded-xl text-[11px]"
                         />
-                      </div>
-
-                      {/* Full Scrollable Content */}
-                      <div>
-                        <label htmlFor="art-content" className="text-slate-300 block mb-1">FULL ARTICLE CONTENT (SCROLLABLE):</label>
-                        <textarea
-                          id="art-content"
-                          rows={4}
-                          value={articleForm.content}
-                          onChange={(e) => setArticleForm({ ...articleForm, content: e.target.value })}
-                          placeholder="Comprehensive article details shown in the full reading modal..."
-                          className="glass-input w-full px-3 py-2 rounded-xl"
-                        />
-                      </div>
-
-                      {/* Tags */}
-                      <div>
-                        <label htmlFor="art-tags" className="text-slate-300 block mb-1">TAGS (COMMA-SEPARATED):</label>
-                        <input
-                          id="art-tags"
-                          type="text"
-                          value={articleForm.tags}
-                          onChange={(e) => setArticleForm({ ...articleForm, tags: e.target.value })}
-                          placeholder="FEU Diliman, AI, WebDev"
-                          className="glass-input w-full px-3 py-2 rounded-xl min-h-[44px]"
-                        />
-                      </div>
-
-                      <button
-                        type="submit"
-                        className="w-full min-h-[44px] py-2.5 rounded-xl btn-primary-purple font-mono text-xs font-bold tracking-wider transition-all mt-2 active:scale-[0.98]"
-                      >
-                        {editingArticle ? 'UPDATE ARTICLE IN FIRESTORE' : 'PUBLISH ARTICLE'}
-                      </button>
-                    </form>
+                        <button
+                          type="submit"
+                          disabled={isImportingFb || !fbBatchText.trim()}
+                          className="w-full min-h-[42px] py-2 rounded-xl btn-glass-gold font-bold text-xs cursor-pointer disabled:opacity-50"
+                        >
+                          {isImportingFb ? 'IMPORTING POSTS ONE BY ONE...' : 'IMPORT POSTS TO DATABASE'}
+                        </button>
+                      </form>
+                    </div>
                   </div>
 
                   {/* Articles Feed */}
@@ -1010,8 +1088,15 @@ export default function AdminPortal({ isOpen, onClose, onShowToast }) {
                                 cyberAudio.playClick();
                                 setEditingArticle(art);
                                 setArticleForm({
+                                  ...DEFAULT_ARTICLE_FORM,
                                   ...art,
-                                  tags: Array.isArray(art.tags) ? art.tags.join(', ') : art.tags,
+                                  imageUrl: art.imageUrl || '',
+                                  location: art.location || '',
+                                  badge: art.badge || '@FEUD.CODX',
+                                  author: art.author || 'CODX FEU Diliman',
+                                  excerpt: art.excerpt || '',
+                                  content: art.content || '',
+                                  tags: Array.isArray(art.tags) ? art.tags.join(', ') : (art.tags || ''),
                                   linkUrl: art.linkUrl || '',
                                   linkLabel: art.linkLabel || 'VIEW DETAILS',
                                   facebookUrl: art.facebookUrl || ''

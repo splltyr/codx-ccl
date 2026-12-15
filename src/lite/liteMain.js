@@ -59,41 +59,261 @@ if (audioToggleBtn) {
 }
 
 // ---------------------------------------------------------------------------
-// 2. Live-Synced Degree Programs & Articles (#tracks)
+// 2. Official CCS Degree Programs (#tracks) + Live Articles & Events (#events)
 // ---------------------------------------------------------------------------
 const tracksClusterEl = document.getElementById('lite-tracks-cluster');
+const DEGREE_PROGRAMS = [
+  {
+    badge: 'SOFTWARE ENGINEERING • BSCS',
+    title: 'BS in Computer Science (BSCS)',
+    desc: 'Algorithmic foundations, large-scale software design, application development, and mobile programming.',
+    img: '/lite/src/assets/comsci.jpg',
+  },
+  {
+    badge: 'NEW SPECIALIZATION • BSIT',
+    title: 'BS in Information Technology (BSIT) - Cybersecurity Track',
+    desc: 'Managing threat vulnerabilities, network security, and organization infrastructure defense.',
+    img: '/lite/src/assets/cybersecurity.jpg',
+  },
+  {
+    badge: 'CREATIVE TECH • BSIT',
+    title: 'BS in Information Technology (BSIT) - Animation & Game Dev Track',
+    desc: 'Covers 3D animation environments, interactive mechanics, and game design practices.',
+    img: '/lite/src/assets/agd.jpg',
+  },
+  {
+    badge: 'ENTERPRISE TRACK • BSIT',
+    title: 'BS in Information Technology (BSIT) - Web & Mobile Applications Track',
+    desc: 'Commercial tech deployment, software integration, and real-world system implementations.',
+    img: '/lite/src/assets/wma.jpg',
+  },
+];
 
-function resolveArticleImage(art) {
-  if (art.imageUrl) return art.imageUrl;
-  const hay = `${art.title || ''} ${art.specialization || ''} ${art.badge || ''}`.toLowerCase();
-  if (hay.includes('cyber')) return '/lite/src/assets/cybersecurity.jpg';
-  if (hay.includes('animation') || hay.includes('game')) return '/lite/src/assets/agd.jpg';
-  if (hay.includes('mobile') || hay.includes('web')) return '/lite/src/assets/wma.jpg';
-  return '/lite/src/assets/comsci.jpg';
+function renderDegreePrograms() {
+  if (!tracksClusterEl) return;
+  tracksClusterEl.innerHTML = DEGREE_PROGRAMS.map(
+    (prog) => `
+      <div class="box2-box">
+        <div>
+          <span style="color: gold; font-family: 'JetBrains Mono', monospace; font-size: 11px; font-weight: 700;">${escapeHtml(prog.badge)}</span>
+          <h3 class="box-header-small" style="margin-top: 6px;">${escapeHtml(prog.title)}</h3>
+          <p class="box-text">${escapeHtml(prog.desc)}</p>
+        </div>
+        <div class="degree-img-container">
+          <img src="${escapeHtml(prog.img)}" alt="${escapeHtml(prog.title)}" loading="lazy" decoding="async">
+        </div>
+      </div>
+    `
+  ).join('');
+}
+renderDegreePrograms();
+
+// Lite-optimized Articles & Events feed (#events)
+const eventsGridEl = document.getElementById('lite-events-grid');
+const eventsFiltersEl = document.getElementById('lite-events-filters');
+const eventsSearchEl = document.getElementById('lite-events-search');
+const readerBackdrop = document.getElementById('lite-reader-backdrop');
+const readerMeta = document.getElementById('lite-reader-meta');
+const readerHeading = document.getElementById('lite-reader-heading');
+const readerBody = document.getElementById('lite-reader-body');
+const readerCloseBtn = document.getElementById('lite-reader-close-btn');
+
+let eventsCategory = 'ALL';
+let eventsQuery = '';
+
+function mapLiteLinkUrl(url) {
+  if (!url) return '';
+  if (url === '#pfp-forge') return '#pfp';
+  if (url === '#council') return '#leadership';
+  if (url === '#contact') return '#apply';
+  return url;
+}
+
+function openLiteArticleReader(art) {
+  if (!readerBackdrop || !readerBody || !art) return;
+  cyberAudio.playClick();
+  if (readerMeta) {
+    const parts = [art.category || 'ANNOUNCEMENT', art.date || '', art.author || 'CODX FEU Diliman'].filter(Boolean);
+    readerMeta.textContent = parts.join(' • ');
+  }
+  if (readerHeading) {
+    readerHeading.textContent = art.title || 'CODX Dispatch';
+  }
+
+  const tags = Array.isArray(art.tags) ? art.tags : [];
+  const mappedLink = mapLiteLinkUrl(art.linkUrl || '');
+  const isAnchor = mappedLink.startsWith('#');
+
+  readerBody.innerHTML = `
+    ${art.location ? `<div class="lite-event-location">VENUE: ${escapeHtml(art.location)}</div>` : ''}
+    ${art.imageUrl ? `<img src="${escapeHtml(art.imageUrl)}" alt="${escapeHtml(art.title || '')}" class="lite-article-reader-img" loading="lazy">` : ''}
+    <div class="lite-article-reader-content">${escapeHtml(art.content || art.excerpt || '')}</div>
+    ${
+      tags.length > 0
+        ? `<div class="lite-event-tags" style="margin-bottom: 16px;">${tags
+            .map((t) => `<span class="lite-event-tag">#${escapeHtml(String(t).replace(/^#/, ''))}</span>`)
+            .join('')}</div>`
+        : ''
+    }
+    <div style="display: flex; flex-wrap: wrap; gap: 8px; padding-top: 12px; border-top: 1px solid rgba(255,255,255,0.1);">
+      ${
+        art.facebookUrl
+          ? `<a href="${escapeHtml(art.facebookUrl)}" target="_blank" rel="noopener noreferrer" class="lite-admin-btn">VIEW ON FACEBOOK ↗</a>`
+          : ''
+      }
+      ${
+        mappedLink
+          ? `<a href="${escapeHtml(mappedLink)}" ${isAnchor ? 'data-lite-reader-anchor="1"' : 'target="_blank" rel="noopener noreferrer"'} class="lite-admin-btn lite-admin-btn-secondary">${escapeHtml(art.linkLabel || 'OPEN LINK')}</a>`
+          : ''
+      }
+    </div>
+  `;
+
+  const anchorBtn = readerBody.querySelector('a[data-lite-reader-anchor="1"]');
+  if (anchorBtn) {
+    anchorBtn.addEventListener('click', () => {
+      closeLiteArticleReader();
+    });
+  }
+
+  readerBackdrop.hidden = false;
+}
+
+function closeLiteArticleReader() {
+  if (readerBackdrop) readerBackdrop.hidden = true;
+}
+
+if (readerCloseBtn) readerCloseBtn.addEventListener('click', closeLiteArticleReader);
+if (readerBackdrop) {
+  readerBackdrop.addEventListener('click', (e) => {
+    if (e.target === readerBackdrop) closeLiteArticleReader();
+  });
 }
 
 function renderArticlesSection() {
-  if (!tracksClusterEl) return;
-  tracksClusterEl.innerHTML = articlesState
+  if (!eventsGridEl) return;
+
+  const baseOrder = ['Announcement', 'Event', 'Facebook Post', 'Article', 'Workshop', 'Hackathon'];
+  const present = new Set(articlesState.map((a) => String(a.category || '').trim()).filter(Boolean));
+  const cats = ['ALL', ...baseOrder.filter((c) => present.has(c))];
+  present.forEach((c) => {
+    if (!cats.includes(c)) cats.push(c);
+  });
+  if (!cats.some((c) => c.toLowerCase() === eventsCategory.toLowerCase())) {
+    eventsCategory = 'ALL';
+  }
+
+  if (eventsFiltersEl) {
+    eventsFiltersEl.innerHTML = cats
+      .map((cat) => {
+        const count =
+          cat === 'ALL'
+            ? articlesState.length
+            : articlesState.filter((a) => String(a.category || '').toLowerCase() === cat.toLowerCase()).length;
+        const active = eventsCategory.toLowerCase() === cat.toLowerCase();
+        return `<button type="button" data-ev-cat="${escapeHtml(cat)}" class="lite-filter-pill${active ? ' is-active' : ''}">${escapeHtml(cat)} (${count})</button>`;
+      })
+      .join('');
+
+    eventsFiltersEl.querySelectorAll('button[data-ev-cat]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        cyberAudio.playClick();
+        eventsCategory = btn.getAttribute('data-ev-cat') || 'ALL';
+        renderArticlesSection();
+      });
+    });
+  }
+
+  const q = eventsQuery.trim().toLowerCase();
+  const filtered = articlesState.filter((art) => {
+    if (eventsCategory !== 'ALL' && String(art.category || '').toLowerCase() !== eventsCategory.toLowerCase()) {
+      return false;
+    }
+    if (!q) return true;
+    return (
+      String(art.title || '').toLowerCase().includes(q) ||
+      String(art.category || '').toLowerCase().includes(q) ||
+      String(art.badge || '').toLowerCase().includes(q) ||
+      String(art.date || '').toLowerCase().includes(q) ||
+      String(art.location || '').toLowerCase().includes(q) ||
+      String(art.excerpt || '').toLowerCase().includes(q) ||
+      String(art.content || '').toLowerCase().includes(q) ||
+      (Array.isArray(art.tags) && art.tags.some((t) => String(t).toLowerCase().includes(q)))
+    );
+  });
+
+  if (filtered.length === 0) {
+    eventsGridEl.innerHTML = `<p class="page-text" style="grid-column: 1 / -1;">No matching articles or events found.</p>`;
+    return;
+  }
+
+  eventsGridEl.innerHTML = filtered
     .map((art) => {
-      const imgSrc = escapeHtml(resolveArticleImage(art));
-      const title = escapeHtml(art.title || 'CODX Program');
-      const desc = escapeHtml(art.excerpt || art.focus || art.content || '');
-      const badge = art.badge ? `<span style="color: gold; font-family: 'JetBrains Mono', monospace; font-size: 11px; font-weight: 700;">${escapeHtml(art.badge)}</span>` : '';
+      const title = escapeHtml(art.title || 'CODX Dispatch');
+      const cat = escapeHtml(art.category || 'Announcement');
+      const date = escapeHtml(art.date || '');
+      const excerpt = escapeHtml(art.excerpt || art.content || '');
+      const tags = Array.isArray(art.tags) ? art.tags.slice(0, 4) : [];
+      const mappedLink = mapLiteLinkUrl(art.linkUrl || '');
+      const isAnchor = mappedLink.startsWith('#');
+
+      const thumbHtml = art.imageUrl
+        ? `<div class="lite-event-thumb"><img src="${escapeHtml(art.imageUrl)}" alt="${title}" loading="lazy" decoding="async"></div>`
+        : `<div class="lite-event-thumb"><span style="color: gold; font-family: 'JetBrains Mono', monospace; font-size: 12px; font-weight: 700;">${escapeHtml(art.badge || '@FEUD.CODX')}</span></div>`;
+
       return `
-        <div class="box2-box">
+        <article class="lite-event-card">
           <div>
-            ${badge}
-            <h3 class="box-header-small" style="margin-top: 6px;">${title}</h3>
-            <p class="box-text">${desc}</p>
+            ${thumbHtml}
+            <div class="lite-event-body">
+              <div class="lite-event-meta-top">
+                <span class="lite-event-cat">${cat}</span>
+                ${date ? `<span class="lite-event-date">${date}</span>` : ''}
+              </div>
+              <h3 class="lite-event-title" data-read-art="${escapeHtml(art.id)}">${title}</h3>
+              ${art.location ? `<div class="lite-event-location">${escapeHtml(art.location)}</div>` : ''}
+              <p class="lite-event-excerpt">${excerpt}</p>
+              ${
+                tags.length > 0
+                  ? `<div class="lite-event-tags">${tags
+                      .map((t) => `<span class="lite-event-tag">#${escapeHtml(String(t).replace(/^#/, ''))}</span>`)
+                      .join('')}</div>`
+                  : ''
+              }
+            </div>
           </div>
-          <div class="degree-img-container">
-            <img src="${imgSrc}" alt="${title}" loading="lazy">
+          <div class="lite-event-actions">
+            <button type="button" class="lite-event-btn" data-read-art="${escapeHtml(art.id)}">Read Post</button>
+            ${
+              art.facebookUrl
+                ? `<a href="${escapeHtml(art.facebookUrl)}" target="_blank" rel="noopener noreferrer" class="lite-event-btn lite-event-btn-fb">FB ↗</a>`
+                : ''
+            }
+            ${
+              mappedLink
+                ? `<a href="${escapeHtml(mappedLink)}" ${isAnchor ? '' : 'target="_blank" rel="noopener noreferrer"'} class="lite-event-btn">${escapeHtml(art.linkLabel || 'Open')}</a>`
+                : ''
+            }
           </div>
-        </div>
+        </article>
       `;
     })
     .join('');
+
+  eventsGridEl.querySelectorAll('[data-read-art]').forEach((el) => {
+    el.addEventListener('click', () => {
+      const id = el.getAttribute('data-read-art');
+      const found = articlesState.find((x) => x.id === id);
+      if (found) openLiteArticleReader(found);
+    });
+  });
+}
+
+if (eventsSearchEl) {
+  eventsSearchEl.addEventListener('input', (e) => {
+    eventsQuery = e.target.value || '';
+    renderArticlesSection();
+  });
 }
 
 // ---------------------------------------------------------------------------
@@ -809,8 +1029,9 @@ window.addEventListener('keydown', (e) => {
     e.preventDefault();
     if (isAdminOpen) closeAdminModal();
     else openAdminModal();
-  } else if (e.key === 'Escape' && isAdminOpen) {
-    closeAdminModal();
+  } else if (e.key === 'Escape') {
+    if (readerBackdrop && !readerBackdrop.hidden) closeLiteArticleReader();
+    else if (isAdminOpen) closeAdminModal();
   }
 });
 
@@ -888,7 +1109,7 @@ function renderAdminModal() {
         <button type="button" data-tab="applications" class="lite-admin-tab${adminTab === 'applications' ? ' is-active' : ''}">Applications (${applicationsState.length})${pendingCount > 0 ? ` [${pendingCount} NEW]` : ''}</button>
         <button type="button" data-tab="frames" class="lite-admin-tab${adminTab === 'frames' ? ' is-active' : ''}">Event Frames (${framesState.length})</button>
         <button type="button" data-tab="tracks" class="lite-admin-tab${adminTab === 'tracks' ? ' is-active' : ''}">Committees (${tracksState.length})</button>
-        <button type="button" data-tab="articles" class="lite-admin-tab${adminTab === 'articles' ? ' is-active' : ''}">Programs &amp; Articles (${articlesState.length})</button>
+        <button type="button" data-tab="articles" class="lite-admin-tab${adminTab === 'articles' ? ' is-active' : ''}">Articles &amp; Events (${articlesState.length})</button>
       </div>
       <button type="button" id="lite-admin-reset-btn" class="lite-admin-btn lite-admin-btn-danger">Reset Factory Data</button>
     </div>
@@ -1085,28 +1306,74 @@ function renderAdminModal() {
   } else if (adminTab === 'articles') {
     const ar = editingArticle || {
       title: '',
-      badge: 'FEU DILIMAN CCS',
+      category: 'Announcement',
+      badge: '@FEUD.CODX',
+      date: 'DEC 2026',
+      location: '',
+      author: 'CODX FEU Diliman',
+      facebookUrl: 'https://www.facebook.com/FEUD.CODX',
+      linkUrl: '',
+      linkLabel: 'VIEW DETAILS',
       excerpt: '',
+      content: '',
+      tags: ['CODX', 'FEUDiliman'],
       imageUrl: '',
     };
+    const tagStr = Array.isArray(ar.tags) ? ar.tags.join(', ') : (ar.tags || '');
+    const catOptions = ['Announcement', 'Event', 'Facebook Post', 'Article', 'Workshop', 'Hackathon', 'Community'];
     tabContent = `
       <div class="lite-admin-grid">
-        <div class="lite-admin-card">
-          <h4 style="margin: 0 0 10px 0; font-family: 'JetBrains Mono', monospace; font-size: 12px; color: gold;">
-            ${editingArticle ? 'EDIT PROGRAM / ANNOUNCEMENT' : 'ADD PROGRAM / ANNOUNCEMENT'}
-          </h4>
-          <form id="lite-article-form" style="display: flex; flex-direction: column; gap: 9px;">
-            <input type="file" id="lite-article-file" accept="image/*" class="lite-admin-input" />
-            <input type="text" id="lite-article-img" class="lite-admin-input" placeholder="Or image URL (optional)" value="${escapeHtml(pendingArticleImage || ar.imageUrl || '')}" />
-            <input type="text" id="lite-article-title" class="lite-admin-input" placeholder="Title *" value="${escapeHtml(ar.title)}" required />
-            <input type="text" id="lite-article-badge" class="lite-admin-input" placeholder="Badge (e.g. CREATIVE TECH)" value="${escapeHtml(ar.badge || '')}" />
-            <textarea id="lite-article-excerpt" rows="3" class="lite-admin-textarea" placeholder="Summary / focus description *" required>${escapeHtml(ar.excerpt || ar.focus || '')}</textarea>
-            <div style="display: flex; gap: 8px;">
-              <button type="submit" class="lite-admin-btn" style="flex: 1;">${editingArticle ? 'SAVE CHANGES' : 'PUBLISH'}</button>
-              ${editingArticle ? '<button type="button" id="lite-article-cancel" class="lite-admin-btn lite-admin-btn-secondary">CANCEL</button>' : ''}
-            </div>
-          </form>
+        <div style="display: flex; flex-direction: column; gap: 14px;">
+          <div class="lite-admin-card">
+            <h4 style="margin: 0 0 10px 0; font-family: 'JetBrains Mono', monospace; font-size: 12px; color: gold;">
+              ${editingArticle ? 'EDIT ARTICLE / EVENT' : 'PUBLISH NEW ARTICLE / EVENT'}
+            </h4>
+            <form id="lite-article-form" style="display: flex; flex-direction: column; gap: 9px;">
+              <input type="file" id="lite-article-file" accept="image/*" class="lite-admin-input" />
+              <input type="text" id="lite-article-img" class="lite-admin-input" placeholder="Or cover image URL (optional)" value="${escapeHtml(pendingArticleImage || ar.imageUrl || '')}" />
+              <input type="text" id="lite-article-title" class="lite-admin-input" placeholder="Headline / Event Title *" value="${escapeHtml(ar.title)}" required />
+              <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 8px;">
+                <select id="lite-article-cat" class="lite-admin-select">
+                  ${catOptions
+                    .map(
+                      (c) =>
+                        `<option value="${escapeHtml(c)}" ${(ar.category || 'Announcement') === c ? 'selected' : ''}>${escapeHtml(c)}</option>`
+                    )
+                    .join('')}
+                </select>
+                <input type="text" id="lite-article-date" class="lite-admin-input" placeholder="Date (e.g. DEC 2026) *" value="${escapeHtml(ar.date || 'DEC 2026')}" required />
+              </div>
+              <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 8px;">
+                <input type="text" id="lite-article-badge" class="lite-admin-input" placeholder="Badge (e.g. @FEUD.CODX)" value="${escapeHtml(ar.badge || '')}" />
+                <input type="text" id="lite-article-loc" class="lite-admin-input" placeholder="Venue / Location (optional)" value="${escapeHtml(ar.location || '')}" />
+              </div>
+              <input type="text" id="lite-article-author" class="lite-admin-input" placeholder="Author / Source" value="${escapeHtml(ar.author || 'CODX FEU Diliman')}" />
+              <input type="url" id="lite-article-fb" class="lite-admin-input" placeholder="Facebook Post URL" value="${escapeHtml(ar.facebookUrl || '')}" />
+              <input type="text" id="lite-article-link" class="lite-admin-input" placeholder="Optional Action / Registration URL" value="${escapeHtml(ar.linkUrl || '')}" />
+              <textarea id="lite-article-excerpt" rows="2" class="lite-admin-textarea" placeholder="Short summary shown on card *" required>${escapeHtml(ar.excerpt || '')}</textarea>
+              <textarea id="lite-article-content" rows="4" class="lite-admin-textarea" placeholder="Full post caption / article body">${escapeHtml(ar.content || '')}</textarea>
+              <input type="text" id="lite-article-tags" class="lite-admin-input" placeholder="Tags (comma-separated)" value="${escapeHtml(tagStr)}" />
+              <div style="display: flex; gap: 8px;">
+                <button type="submit" class="lite-admin-btn" style="flex: 1;">${editingArticle ? 'SAVE CHANGES' : 'PUBLISH ARTICLE / EVENT'}</button>
+                ${editingArticle ? '<button type="button" id="lite-article-cancel" class="lite-admin-btn lite-admin-btn-secondary">CANCEL</button>' : ''}
+              </div>
+            </form>
+          </div>
+
+          <div class="lite-admin-card" style="border-color: rgba(255, 215, 0, 0.35);">
+            <h4 style="margin: 0 0 6px 0; font-family: 'JetBrains Mono', monospace; font-size: 12px; color: gold;">
+              BATCH IMPORT @FEUD.CODX FACEBOOK POSTS
+            </h4>
+            <p style="margin: 0 0 8px 0; font-size: 11px; color: #cbd5e1; line-height: 1.45;">
+              Paste one or multiple Facebook post captions separated by <code>---</code> to save them one by one to Firestore.
+            </p>
+            <form id="lite-fb-batch-form" style="display: flex; flex-direction: column; gap: 8px;">
+              <textarea id="lite-fb-batch-text" rows="4" class="lite-admin-textarea" placeholder="Date: DEC 2026&#10;URL: https://www.facebook.com/FEUD.CODX/posts/...&#10;Full post caption here #CODX&#10;---&#10;Next post caption..."></textarea>
+              <button type="submit" class="lite-admin-btn">IMPORT POSTS ONE BY ONE</button>
+            </form>
+          </div>
         </div>
+
         <div class="lite-admin-list">
           ${articlesState
             .map(
@@ -1114,7 +1381,7 @@ function renderAdminModal() {
             <div class="lite-admin-row">
               <div>
                 <strong style="font-size: 13px;">${escapeHtml(a.title)}</strong>
-                <div style="font-family: 'JetBrains Mono', monospace; font-size: 11px; color: gold;">${escapeHtml(a.badge || '')}</div>
+                <div style="font-family: 'JetBrains Mono', monospace; font-size: 11px; color: gold;">${escapeHtml(a.category || 'Announcement')} • ${escapeHtml(a.date || '')}</div>
               </div>
               <div style="display: flex; gap: 6px;">
                 <button type="button" data-edit-article="${escapeHtml(a.id)}" class="lite-admin-btn lite-admin-btn-secondary">Edit</button>
@@ -1381,23 +1648,56 @@ function renderAdminModal() {
     articleForm.addEventListener('submit', async (e) => {
       e.preventDefault();
       const excerpt = document.getElementById('lite-article-excerpt').value.trim();
+      const content = document.getElementById('lite-article-content').value.trim() || excerpt;
+      const rawTags = document.getElementById('lite-article-tags').value || '';
       const payload = {
         title: document.getElementById('lite-article-title').value.trim(),
-        badge: document.getElementById('lite-article-badge').value.trim() || 'FEU DILIMAN',
+        category: document.getElementById('lite-article-cat').value || 'Announcement',
+        date: document.getElementById('lite-article-date').value.trim() || 'DEC 2026',
+        badge: document.getElementById('lite-article-badge').value.trim() || '@FEUD.CODX',
+        location: document.getElementById('lite-article-loc').value.trim(),
+        author: document.getElementById('lite-article-author').value.trim() || 'CODX FEU Diliman',
+        facebookUrl: document.getElementById('lite-article-fb').value.trim(),
+        linkUrl: document.getElementById('lite-article-link').value.trim(),
+        linkLabel: 'VIEW DETAILS',
         excerpt,
-        focus: excerpt,
-        content: excerpt,
-        imageUrl: document.getElementById('lite-article-img').value.trim() || null,
+        content,
+        tags: rawTags
+          .split(',')
+          .map((t) => t.trim())
+          .filter(Boolean),
+        imageUrl: document.getElementById('lite-article-img').value.trim() || '',
       };
       if (editingArticle) {
         await firebaseData.updateArticle(editingArticle.id, payload);
-        showToast('Program / announcement updated.');
+        showToast('Article / event updated across Full & Lite sites.');
       } else {
         await firebaseData.addArticle(payload);
-        showToast('Program / announcement published.');
+        showToast('Article / event published across Full & Lite sites.');
       }
       editingArticle = null;
       pendingArticleImage = '';
+      renderAdminModal();
+    });
+  }
+
+  const fbBatchForm = document.getElementById('lite-fb-batch-form');
+  if (fbBatchForm) {
+    fbBatchForm.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const textEl = document.getElementById('lite-fb-batch-text');
+      const raw = textEl ? textEl.value.trim() : '';
+      if (!raw) return;
+      cyberAudio.playClick();
+      const parsed = firebaseData.parseFacebookPostsText(raw, 'https://www.facebook.com/FEUD.CODX');
+      if (parsed.length === 0) {
+        showToast('No valid post text found.');
+        return;
+      }
+      await firebaseData.importArticlesBatch(parsed);
+      if (textEl) textEl.value = '';
+      cyberAudio.playChime(659.25, 0.35);
+      showToast(`Imported ${parsed.length} @FEUD.CODX post(s) one by one!`);
       renderAdminModal();
     });
   }

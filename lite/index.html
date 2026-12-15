@@ -29,6 +29,7 @@
                 <li><a href="#home">Home</a></li>
                 <li><a href="#about">About</a></li>
                 <li><a href="#tracks">Programs</a></li>
+                <li><a href="#events">Events</a></li>
                 <li><a href="#pfp">PFP Frame</a></li>
                 <li><a href="#leadership">Officers</a></li>
                 <li><a href="#apply">Join Us</a></li>
@@ -100,13 +101,40 @@
             </div>
         </section>
 
-        <!-- section 2: Live-Synced Degree Programs & Articles -->
+        <!-- section 2: Degree Programs & Specializations -->
         <section class="section-spliter" id="tracks">
             <div class="section">
                 <h2 class="section-header">DEGREE PROGRAMS &amp; SPECIALIZATIONS</h2>
-                <p class="page-text">Official degree offerings, technical tracks, and announcements under the College of Computer Studies at FEU Diliman.</p>
+                <p class="page-text">Official degree offerings and technical tracks under the College of Computer Studies (CCS) at FEU Diliman.</p>
             </div>
             <div id="lite-tracks-cluster" class="box2-cluster"></div>
+        </section>
+
+        <!-- section 2B: Live-Synced Articles, Events & @FEUD.CODX Dispatches -->
+        <section class="section-spliter" id="events">
+            <div class="section">
+                <h2 class="section-header">ARTICLES &amp; CAMPUS EVENTS</h2>
+                <p class="page-text">Latest announcements, campus workshops, hackathons, and official posts from CODX FEU Diliman (@FEUD.CODX).</p>
+            </div>
+
+            <div class="lite-events-topbar">
+                <a href="https://www.facebook.com/FEUD.CODX" target="_blank" rel="noopener noreferrer" class="lite-fb-follow-link">
+                    FOLLOW @FEUD.CODX ON FACEBOOK ↗
+                </a>
+            </div>
+
+            <div class="lite-dir-controls">
+                <div id="lite-events-filters" class="lite-filter-pills" role="group" aria-label="Filter articles and events"></div>
+                <input
+                    type="text"
+                    id="lite-events-search"
+                    class="lite-search-input"
+                    placeholder="Search articles, events, tags..."
+                    aria-label="Search articles and events"
+                />
+            </div>
+
+            <div id="lite-events-grid" class="lite-events-grid"></div>
         </section>
 
         <!-- section 3: Live-Synced PFP Generator Foundation -->
@@ -279,6 +307,10 @@
                         <h3>Official Email</h3>
                         <p>codx@feudiliman.edu.ph</p>
                     </div>
+                    <div class="card-text">
+                        <h3>Official Facebook Page</h3>
+                        <p><a href="https://www.facebook.com/FEUD.CODX" target="_blank" rel="noopener noreferrer" style="color: gold;">facebook.com/FEUD.CODX</a></p>
+                    </div>
                 </div>
             </div>
         </section>
@@ -315,6 +347,22 @@
                 </div>
             </div>
             <div id="lite-admin-body" class="lite-admin-body"></div>
+        </div>
+    </div>
+
+    <!-- Lightweight Article / Event Reader Modal -->
+    <div id="lite-reader-backdrop" class="lite-admin-backdrop" role="dialog" aria-modal="true" aria-labelledby="lite-reader-heading" hidden>
+        <div class="lite-admin-modal" style="max-width: 680px;">
+            <div class="lite-admin-header">
+                <div>
+                    <div id="lite-reader-meta" class="lite-admin-sub" style="color: gold;">ANNOUNCEMENT</div>
+                    <h3 id="lite-reader-heading" class="lite-admin-title" style="font-size: 19px; margin-top: 3px;">CODX Dispatch</h3>
+                </div>
+                <button type="button" id="lite-reader-close-btn" class="lite-admin-btn lite-admin-btn-secondary" aria-label="Close article reader">
+                    CLOSE ✕
+                </button>
+            </div>
+            <div id="lite-reader-body" class="lite-admin-body"></div>
         </div>
     </div>
 

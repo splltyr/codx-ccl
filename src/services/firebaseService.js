@@ -17,7 +17,7 @@ import {
 } from 'firebase/auth';
 
 const STORAGE_KEYS = {
-  ARTICLES: 'codx_official_v1_articles',
+  ARTICLES: 'codx_official_v2_articles',
   TEAM: 'codx_official_v1_officers',
   FRAMES: 'codx_official_v1_frames',
   TRACKS: 'codx_official_v1_committees',
@@ -148,87 +148,58 @@ const INITIAL_FRAMES = [
   }
 ];
 
-// official degree programs & academic specializations (FEU Diliman College of Computer Studies)
+// Official CODX FEU Diliman Articles, Events & Facebook Dispatches (@FEUD.CODX)
 const INITIAL_ARTICLES = [
   {
-    id: 'art-ccs-1',
-    title: 'BS in Computer Science (BSCS)',
-    programCode: 'BSCS',
-    specialization: 'Software Engineering',
-    category: 'Academic Program Spotlight',
-    badge: 'SOFTWARE ENGINEERING',
-    date: 'FEU DILIMAN CCS',
-    author: 'College of Computer Studies',
-    readTime: '4-Year Degree',
-    focus: 'Algorithmic foundations, large-scale software design, application development, and mobile programming.',
-    excerpt: 'Algorithmic foundations, large-scale software design, application development, and mobile programming.',
-    content: 'The Bachelor of Science in Computer Science (BSCS) with specialization in Software Engineering at FEU Diliman equips students with rigorous algorithmic foundations, architectural patterns for large-scale software design, enterprise and cloud application development, and modern mobile programming frameworks. The program prepares graduates to become software architects, systems engineers, and technology leaders in global tech environments.',
-    imageUrl: null,
-    iconType: 'code',
-    tags: ['SoftwareEngineering', 'Algorithms', 'ApplicationDesign', 'MobileDev'],
-    linkUrl: '#contact',
-    linkLabel: null,
-    facebookUrl: ''
+    id: 'codx-fb-official-hub',
+    title: 'Welcome to CODX: Collective of Digital Xplorers at FEU Diliman',
+    category: 'Announcement',
+    badge: 'OFFICIAL @FEUD.CODX',
+    date: 'A.Y. 2026-2027',
+    location: 'FEU Diliman Campus',
+    author: 'CODX FEU Diliman',
+    readTime: '2 min read',
+    excerpt: 'Official student organization under the College of Computer Studies (CCS) at FEU Diliman, uniting Tamaraw builders across software engineering, creative tech, AI, and cybersecurity.',
+    content: 'Welcome to the official digital hub of the Collective of Digital Xplorers (CODX), the 2nd generation of APD under the College of Computer Studies (CCS) at FEU Diliman.\n\nFollow our official Facebook page (@FEUD.CODX) and check this bulletin for campus tech events, general assemblies, workshops, hackathons, committee recruitment updates, and community highlights.',
+    imageUrl: '/assets/codx banner.png',
+    tags: ['CODX', 'FEUDiliman', 'CCS', 'DigitalXplorers'],
+    linkUrl: '',
+    linkLabel: 'VIEW DETAILS',
+    facebookUrl: 'https://www.facebook.com/FEUD.CODX'
   },
   {
-    id: 'art-ccs-2',
-    title: 'BS in Information Technology (BSIT) - Cybersecurity Track',
-    programCode: 'BSIT',
-    specialization: 'Cybersecurity (New)',
-    category: 'Academic Program Spotlight',
-    badge: 'CYBER DEFENSE',
-    date: 'FEU DILIMAN CCS',
-    author: 'College of Computer Studies',
-    readTime: '4-Year Degree',
-    focus: 'Managing threat vulnerabilities, network security, and organization infrastructure defense.',
-    excerpt: 'Managing threat vulnerabilities, network security, and organization infrastructure defense.',
-    content: 'The BS in Information Technology (BSIT) Cybersecurity track is FEU Diliman\'s state-of-the-art specialization designed to confront modern threat landscapes. Students master proactive vulnerability assessment, penetration testing, defensive network operations, incident response, digital forensics, and zero-trust organizational infrastructure protection.',
-    imageUrl: null,
-    iconType: 'security',
-    tags: ['Cybersecurity', 'NetworkSecurity', 'ThreatDefense', 'Infrastructure'],
-    linkUrl: '#contact',
-    linkLabel: null,
-    facebookUrl: ''
+    id: 'codx-fb-officers-2627',
+    title: 'Official CODX Officers & Committee Leadership Roster (A.Y. 2026-2027)',
+    category: 'Announcement',
+    badge: 'LEADERSHIP 26-27',
+    date: 'NOV 2026',
+    location: 'FEU Diliman CCS',
+    author: 'CODX Executive Board',
+    readTime: '3 min read',
+    excerpt: 'Introducing the 26 active Executive Board officers, Directors, and Committee leads serving the FEU Diliman tech community for A.Y. 2026-2027.',
+    content: 'The Collective of Digital Xplorers (CODX) proudly presents its official A.Y. 2026-2027 leadership roster at FEU Diliman, led by President Richmond A. Mones alongside the Executive Board, Committee Directors, and active officers across CCL, CMD, DMC, SMC, PREA, SPC, Logitech, and HRC.\n\nExplore the full Officers Directory on the website or visit our official Facebook page (@FEUD.CODX) for committee announcements and initiatives.',
+    imageUrl: '/assets/codx main.png',
+    tags: ['CODXOfficers', 'Leadership', 'FEUDiliman', 'AY2627'],
+    linkUrl: '#council',
+    linkLabel: 'VIEW OFFICERS',
+    facebookUrl: 'https://www.facebook.com/FEUD.CODX'
   },
   {
-    id: 'art-ccs-3',
-    title: 'BS in Information Technology (BSIT) - Animation & Game Dev Track',
-    programCode: 'BSIT',
-    specialization: 'Animation and Game Development',
-    category: 'Academic Program Spotlight',
-    badge: 'CREATIVE TECH',
-    date: 'FEU DILIMAN CCS',
-    author: 'College of Computer Studies',
-    readTime: '4-Year Degree',
-    focus: 'Covers 3D animation environments and game design practices.',
-    excerpt: 'Covers 3D animation environments and game design practices.',
-    content: 'The Animation and Game Development specialization empowers students to design and build immersive interactive digital experiences. The curriculum covers 3D animation environments, character rigging, procedural rendering engines, physics simulations, sound design, and industry-standard game design practices across console, PC, and mobile platforms.',
-    imageUrl: null,
-    iconType: 'gaming',
-    tags: ['Animation', 'GameDevelopment', '3DEnvironments', 'GameDesign'],
-    linkUrl: '#contact',
-    linkLabel: null,
-    facebookUrl: ''
-  },
-  {
-    id: 'art-ccs-4',
-    title: 'BS in Information Technology (BSIT) - Web & Mobile Applications Track',
-    programCode: 'BSIT',
-    specialization: 'Web and Mobile Applications',
-    category: 'Academic Program Spotlight',
-    badge: 'COMMERCIAL TECH',
-    date: 'FEU DILIMAN CCS',
-    author: 'College of Computer Studies',
-    readTime: '4-Year Degree',
-    focus: 'Focuses on commercial tech deployment, software integration, and real-world system implementations.',
-    excerpt: 'Focuses on commercial tech deployment, software integration, and real-world system implementations.',
-    content: 'The Web and Mobile Applications track focuses on high-impact commercial tech deployment, cross-platform mobile engineering, cloud systems integration, full-stack microservice architectures, and real-world enterprise implementations. Students gain the agile engineering skills required to build, test, and ship mission-critical digital products.',
-    imageUrl: null,
-    iconType: 'web',
-    tags: ['WebApps', 'MobileApps', 'SoftwareIntegration', 'CommercialTech'],
-    linkUrl: '#contact',
-    linkLabel: null,
-    facebookUrl: ''
+    id: 'codx-fb-membership-pfp',
+    title: 'CODX Student Membership Application & Official Avatar Frame Blast',
+    category: 'Event',
+    badge: 'COMMUNITY DRIVE',
+    date: 'A.Y. 2026-2027',
+    location: 'FEU Diliman / Online Portal',
+    author: 'CODX SMC & CMD',
+    readTime: '2 min read',
+    excerpt: 'Show your Tamaraw tech pride with the official CODX avatar frame and submit your student membership application across 8 specialized committees.',
+    content: 'Ready to build, design, and innovate with fellow Tamaraws? Student membership applications for CODX FEU Diliman are open across all 8 official committees and General Membership.\n\nUse the built-in PFP Frame Generator on either the Full 3D site or CODX Lite Edition to wear the official CODX member frame on Facebook, Discord, and GitHub, then share your framed profile alongside @FEUD.CODX!',
+    imageUrl: '/assets/frame.png',
+    tags: ['JoinCODX', 'DPBlast', 'PFPFrame', 'FEUDiliman'],
+    linkUrl: '#pfp-forge',
+    linkLabel: 'TRY PFP FRAME',
+    facebookUrl: 'https://www.facebook.com/FEUD.CODX'
   }
 ];
 
@@ -959,11 +930,11 @@ class FirebaseDataService {
     return true;
   }
 
-  // articles & announcements
+  // articles, events & @FEUD.CODX Facebook dispatches
   subscribeArticles(callback) {
     return this._subscribeCollection(
       'articles',
-      'articles',
+      'codx_articles',
       STORAGE_KEYS.ARTICLES,
       () => this.getLocalArticles(),
       callback
@@ -981,15 +952,21 @@ class FirebaseDataService {
 
   async addArticle(data) {
     const current = this.getLocalArticles();
+    const nowTs = Date.now();
     const newArt = {
+      author: 'CODX FEU Diliman',
+      category: 'Announcement',
+      badge: '@FEUD.CODX',
+      readTime: '2 min read',
+      facebookUrl: 'https://www.facebook.com/FEUD.CODX',
       ...data,
-      id: 'art-' + Date.now(),
-      _order: -Date.now()
+      id: data.id || 'art-' + nowTs + '-' + Math.floor(Math.random() * 1000),
+      _order: typeof data._order === 'number' ? data._order : -nowTs
     };
     if (this.isFirebaseReady && this.db) {
       try {
-        await this._ensureSeeded('articles', () => current);
-        await setDoc(doc(this.db, 'articles', newArt.id), {
+        await this._ensureSeeded('codx_articles', () => current);
+        await setDoc(doc(this.db, 'codx_articles', newArt.id), {
           ...newArt,
           createdAt: serverTimestamp()
         });
@@ -1003,14 +980,167 @@ class FirebaseDataService {
     return newArt;
   }
 
+  // Parse raw pasted Facebook post caption(s) (blocks separated by `---` or JSON array) into structured articles
+  parseFacebookPostsText(rawInput, defaultFbUrl = 'https://www.facebook.com/FEUD.CODX') {
+    const trimmed = String(rawInput || '').trim();
+    if (!trimmed) return [];
+
+    // Support direct JSON array of post objects
+    if (trimmed.startsWith('[')) {
+      try {
+        const arr = JSON.parse(trimmed);
+        if (Array.isArray(arr)) {
+          return arr
+            .filter((item) => item && (item.title || item.content || item.caption))
+            .map((item) => {
+              const body = String(item.content || item.caption || item.excerpt || '').trim();
+              const firstLine = body.split('\n').map((l) => l.trim()).find(Boolean) || 'CODX Update';
+              const autoTags = (body.match(/#[A-Za-z0-9_]+/g) || []).map((t) => t.slice(1)).slice(0, 6);
+              return {
+                title: String(item.title || firstLine.slice(0, 96)).trim(),
+                category: item.category || 'Facebook Post',
+                badge: item.badge || '@FEUD.CODX',
+                date: item.date || 'DEC 2026',
+                location: item.location || '',
+                author: item.author || 'CODX FEU Diliman',
+                readTime: item.readTime || '2 min read',
+                excerpt: item.excerpt || (body.length > 180 ? body.slice(0, 177) + '...' : body || firstLine),
+                content: body || item.title,
+                imageUrl: item.imageUrl || '',
+                tags: Array.isArray(item.tags) && item.tags.length > 0 ? item.tags : (autoTags.length > 0 ? autoTags : ['CODX', 'FEUDiliman']),
+                linkUrl: item.linkUrl || '',
+                linkLabel: item.linkLabel || 'VIEW DETAILS',
+                facebookUrl: item.facebookUrl || item.url || defaultFbUrl
+              };
+            });
+        }
+      } catch {
+        // fall through to plain-text multi-post parser
+      }
+    }
+
+    // Plain-text parser: split multiple posts separated by a line containing `---` or `===`
+    const blocks = trimmed
+      .split(/\n\s*(?:---+|=+)\s*\n/g)
+      .map((b) => b.trim())
+      .filter(Boolean);
+
+    return blocks.map((block) => {
+      const lines = block.split('\n').map((l) => l.trim());
+      const nonEmpty = lines.filter(Boolean);
+
+      // Extract optional metadata headers if present (Date:, URL:, Image:, Category:, Title:)
+      let explicitTitle = '';
+      let explicitDate = '';
+      let explicitUrl = '';
+      let explicitImage = '';
+      let explicitCategory = '';
+      let explicitLocation = '';
+      const bodyLines = [];
+
+      for (const line of lines) {
+        const mTitle = line.match(/^Title\s*:\s*(.+)$/i);
+        const mDate = line.match(/^Date\s*:\s*(.+)$/i);
+        const mUrl = line.match(/^(?:Facebook\s*URL|Post\s*URL|URL|Link)\s*:\s*(https?:\/\/\S+)$/i);
+        const mImg = line.match(/^Image(?:\s*URL)?\s*:\s*(\S+)$/i);
+        const mCat = line.match(/^Category\s*:\s*(.+)$/i);
+        const mLoc = line.match(/^(?:Location|Venue)\s*:\s*(.+)$/i);
+
+        if (mTitle) explicitTitle = mTitle[1].trim();
+        else if (mDate) explicitDate = mDate[1].trim();
+        else if (mUrl) explicitUrl = mUrl[1].trim();
+        else if (mImg) explicitImage = mImg[1].trim();
+        else if (mCat) explicitCategory = mCat[1].trim();
+        else if (mLoc) explicitLocation = mLoc[1].trim();
+        else bodyLines.push(line);
+      }
+
+      const fullText = bodyLines.join('\n').trim() || block;
+      const cleanFirstLine = (bodyLines.find((l) => l && !l.startsWith('#')) || nonEmpty[0] || 'CODX Dispatch')
+        .replace(/^[[\]*•\s]+/, '')
+        .trim();
+
+      const title =
+        explicitTitle ||
+        (cleanFirstLine.length > 92 ? cleanFirstLine.slice(0, 89) + '...' : cleanFirstLine);
+
+      // Detect Facebook URL anywhere in post text if not explicitly set
+      const inlineFbMatch = fullText.match(/https?:\/\/(?:www\.|m\.)?facebook\.com\/\S+/i);
+      const fbUrl = explicitUrl || (inlineFbMatch ? inlineFbMatch[0] : defaultFbUrl);
+
+      // Detect category from keywords
+      const lower = fullText.toLowerCase();
+      let category = explicitCategory || 'Facebook Post';
+      if (!explicitCategory) {
+        if (lower.includes('hackathon') || lower.includes('competition')) category = 'Hackathon';
+        else if (lower.includes('workshop') || lower.includes('seminar') || lower.includes('webinar')) category = 'Workshop';
+        else if (lower.includes('assembly') || lower.includes('event') || lower.includes('venue') || lower.includes('register')) category = 'Event';
+        else if (lower.includes('recruit') || lower.includes('application') || lower.includes('join')) category = 'Announcement';
+      }
+
+      // Extract hashtags into tags
+      const hashtags = (fullText.match(/#[A-Za-z0-9_]+/g) || []).map((t) => t.slice(1));
+      const uniqueTags = Array.from(new Set(hashtags)).slice(0, 6);
+      if (uniqueTags.length === 0) uniqueTags.push('CODX', 'FEUDiliman');
+
+      // Build clean excerpt without trailing hashtag wall
+      const summarySource = bodyLines
+        .filter((l) => l && !/^#[A-Za-z0-9_\s#]+$/.test(l))
+        .slice(explicitTitle ? 0 : 1)
+        .join(' ')
+        .trim() || fullText;
+      const excerpt =
+        summarySource.length > 190 ? summarySource.slice(0, 187) + '...' : summarySource;
+
+      const wordCount = fullText.split(/\s+/).filter(Boolean).length;
+      const readMins = Math.max(1, Math.round(wordCount / 160));
+
+      return {
+        title,
+        category,
+        badge: '@FEUD.CODX',
+        date: explicitDate || new Date().toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' }).toUpperCase(),
+        location: explicitLocation,
+        author: 'CODX FEU Diliman',
+        readTime: `${readMins} min read`,
+        excerpt,
+        content: fullText,
+        imageUrl: explicitImage,
+        tags: uniqueTags,
+        linkUrl: '',
+        linkLabel: 'VIEW DETAILS',
+        facebookUrl: fbUrl
+      };
+    });
+  }
+
+  // Insert multiple articles / Facebook posts into Firestore one by one in chronological order
+  async importArticlesBatch(postsArray) {
+    if (!Array.isArray(postsArray) || postsArray.length === 0) return [];
+    const inserted = [];
+    // Insert from oldest to newest so newest ends up on top (_order: -Date.now())
+    const orderedInput = postsArray.slice().reverse();
+    let tick = Date.now();
+    for (const post of orderedInput) {
+      tick += 1;
+      const saved = await this.addArticle({
+        ...post,
+        id: post.id || `codx-fb-${tick}`,
+        _order: -tick
+      });
+      inserted.push(saved);
+    }
+    return inserted;
+  }
+
   async updateArticle(id, data) {
     const current = this.getLocalArticles();
     const updated = current.map((a) => (a.id === id ? { ...a, ...data } : a));
     if (this.isFirebaseReady && this.db) {
       try {
-        await this._ensureSeeded('articles', () => current);
+        await this._ensureSeeded('codx_articles', () => current);
         const target = updated.find((a) => a.id === id) || data;
-        await setDoc(doc(this.db, 'articles', id), target, { merge: true });
+        await setDoc(doc(this.db, 'codx_articles', id), target, { merge: true });
       } catch (err) {
         console.warn('Update article Firestore fallback:', err);
       }
@@ -1024,8 +1154,8 @@ class FirebaseDataService {
     const current = this.getLocalArticles();
     if (this.isFirebaseReady && this.db) {
       try {
-        await this._ensureSeeded('articles', () => current);
-        await deleteDoc(doc(this.db, 'articles', id));
+        await this._ensureSeeded('codx_articles', () => current);
+        await deleteDoc(doc(this.db, 'codx_articles', id));
       } catch (err) {
         console.warn('Delete article Firestore fallback:', err);
       }
@@ -1354,7 +1484,7 @@ class FirebaseDataService {
       };
 
       await Promise.all([
-        resetCol('articles', INITIAL_ARTICLES),
+        resetCol('codx_articles', INITIAL_ARTICLES),
         resetCol('codx_officers', INITIAL_TEAM),
         resetCol('frames', INITIAL_FRAMES),
         resetCol('codx_committees', INITIAL_TRACKS),

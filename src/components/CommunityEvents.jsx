@@ -1,24 +1,29 @@
-import React, { useState, useEffect } from 'react';
-import { motion } from 'framer-motion';
-import { 
-  Search, 
+import React, { useState, useEffect, useMemo } from 'react';
+import { motion, AnimatePresence } from 'framer-motion';
+import {
+  Calendar,
+  Clock,
+  ExternalLink,
+  MapPin,
+  Search,
   X,
-  Code2,
-  ShieldCheck,
-  Gamepad2,
-  Smartphone,
+  FileText,
   Sparkles,
-  GraduationCap,
+  Megaphone,
   BookOpen
 } from 'lucide-react';
+import { FacebookIcon } from './BrandIcons';
 import { firebaseData } from '../services/firebaseService';
 import { cyberAudio } from '../utils/audioSynth';
+
+const OFFICIAL_FB_URL = 'https://www.facebook.com/FEUD.CODX';
 
 export default function CommunityEvents() {
   const [articles, setArticles] = useState([]);
   const [selectedCategory, setSelectedCategory] = useState('ALL');
   const [searchQuery, setSearchQuery] = useState('');
   const [activeArticleModal, setActiveArticleModal] = useState(null);
+  const [showLiveFbFeed, setShowLiveFbFeed] = useState(false);
 
   useEffect(() => {
     const handleEsc = (e) => {
@@ -39,230 +44,361 @@ export default function CommunityEvents() {
     };
   }, []);
 
-  const categories = [
-    'ALL', 
-    'Academic Program Spotlight', 
-    'Computer Science', 
-    'Information Technology'
-  ];
+  const categories = useMemo(() => {
+    const baseOrder = ['Announcement', 'Event', 'Facebook Post', 'Article', 'Workshop', 'Hackathon'];
+    const present = new Set(
+      articles
+        .map((a) => (a.category || '').trim())
+        .filter(Boolean)
+    );
+    const ordered = baseOrder.filter((c) => present.has(c));
+    present.forEach((c) => {
+      if (!ordered.includes(c)) ordered.push(c);
+    });
+    return ['ALL', ...ordered];
+  }, [articles]);
 
-  const filteredArticles = articles.filter(art => {
-    let matchesCategory = true;
-    if (selectedCategory === 'Computer Science') {
-      matchesCategory = (art.programCode === 'BSCS' || art.title?.includes('Computer Science'));
-    } else if (selectedCategory === 'Information Technology') {
-      matchesCategory = (art.programCode === 'BSIT' || art.title?.includes('Information Technology'));
-    } else if (selectedCategory !== 'ALL') {
-      matchesCategory = art.category?.toLowerCase() === selectedCategory.toLowerCase();
-    }
-
+  const filteredArticles = useMemo(() => {
     const q = searchQuery.toLowerCase().trim();
-    const matchesSearch = !q || 
-      art.title?.toLowerCase().includes(q) ||
-      art.specialization?.toLowerCase().includes(q) ||
-      art.focus?.toLowerCase().includes(q) ||
-      art.excerpt?.toLowerCase().includes(q) ||
-      art.tags?.some(t => t.toLowerCase().includes(q));
+    return articles.filter((art) => {
+      const matchesCategory =
+        selectedCategory === 'ALL' ||
+        (art.category || '').toLowerCase() === selectedCategory.toLowerCase();
 
-    return matchesCategory && matchesSearch;
-  });
+      const matchesSearch =
+        !q ||
+        (art.title || '').toLowerCase().includes(q) ||
+        (art.category || '').toLowerCase().includes(q) ||
+        (art.badge || '').toLowerCase().includes(q) ||
+        (art.date || '').toLowerCase().includes(q) ||
+        (art.location || '').toLowerCase().includes(q) ||
+        (art.author || '').toLowerCase().includes(q) ||
+        (art.excerpt || '').toLowerCase().includes(q) ||
+        (art.content || '').toLowerCase().includes(q) ||
+        (Array.isArray(art.tags) && art.tags.some((t) => String(t).toLowerCase().includes(q)));
+
+      return matchesCategory && matchesSearch;
+    });
+  }, [articles, selectedCategory, searchQuery]);
 
   const openArticle = (article) => {
     cyberAudio.playClick();
     setActiveArticleModal(article);
   };
 
+  const handleActionLink = (e, url) => {
+    if (!url) return;
+    if (url.startsWith('#')) {
+      e.preventDefault();
+      cyberAudio.playClick();
+      if (activeArticleModal) setActiveArticleModal(null);
+      const target = document.getElementById(url.slice(1));
+      if (target) {
+        target.scrollIntoView({ behavior: 'smooth' });
+      }
+    }
+  };
 
-  const getProgramIcon = (art) => {
-    const spec = (art.specialization || '').toLowerCase();
-    const title = (art.title || '').toLowerCase();
-    
-    if (spec.includes('cyber') || title.includes('cyber')) {
-      return <ShieldCheck className="w-8 h-8 text-[#FFD700]" aria-hidden="true" />;
+  const getCategoryIcon = (category) => {
+    const c = String(category || '').toLowerCase();
+    if (c.includes('event') || c.includes('hackathon') || c.includes('workshop')) {
+      return <Calendar className="w-7 h-7 text-[#FFD700]" aria-hidden="true" />;
     }
-    if (spec.includes('game') || spec.includes('animation') || title.includes('animation')) {
-      return <Gamepad2 className="w-8 h-8 text-[#FFD700]" aria-hidden="true" />;
+    if (c.includes('announce') || c.includes('facebook')) {
+      return <Megaphone className="w-7 h-7 text-[#FFD700]" aria-hidden="true" />;
     }
-    if (spec.includes('mobile') || spec.includes('web') || title.includes('mobile')) {
-      return <Smartphone className="w-8 h-8 text-[#FFD700]" aria-hidden="true" />;
-    }
-    return <Code2 className="w-8 h-8 text-[#FFD700]" aria-hidden="true" />;
+    return <FileText className="w-7 h-7 text-[#FFD700]" aria-hidden="true" />;
   };
 
   return (
-    <section id="events" className="relative py-28 z-10">
+    <section id="events" className="relative py-20 sm:py-28 z-10">
       <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
-        
+
         {/* Section Header */}
-        <motion.div 
+        <motion.div
           initial={{ opacity: 0, y: 15 }}
           whileInView={{ opacity: 1, y: 0 }}
           viewport={{ once: true, margin: '-50px' }}
           transition={{ duration: 0.5, ease: [0.16, 1, 0.3, 1] }}
-          className="text-center max-w-3xl mx-auto mb-16"
+          className="text-center max-w-3xl mx-auto mb-12"
         >
-          <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-[#120726]/80 border border-[#FFD700]/30 text-[#FFD700] text-xs font-mono mb-4">
-            <GraduationCap className="w-3.5 h-3.5 text-[#FFD700]" />
-            <span className="font-bold">FEU DILIMAN CCS // ACADEMIC SPOTLIGHT</span>
+          <div className="inline-flex items-center gap-2 px-3.5 py-1 rounded-full bg-[#120726]/80 border border-[#FFD700]/30 text-[#FFD700] text-xs font-mono mb-4 shadow-[0_0_15px_rgba(255,215,0,0.12)]">
+            <Sparkles className="w-3.5 h-3.5 text-[#FFD700]" aria-hidden="true" />
+            <span className="font-bold">DISPATCHES &amp; CAMPUS BULLETIN // @FEUD.CODX</span>
           </div>
-          <h2 className="text-3xl sm:text-5xl font-['Space_Grotesk'] font-bold text-white mb-6">
-            DEGREE PROGRAMS & <span className="text-[#FFD700]">SPECIALIZATIONS</span>
+          <h2 className="text-3xl sm:text-5xl font-['Space_Grotesk'] font-bold text-white mb-5">
+            ARTICLES &amp; <span className="text-[#FFD700]">CAMPUS EVENTS</span>
           </h2>
-          <p className="text-[#A1A1AA] text-base sm:text-lg leading-relaxed font-light">
-            Official degree programs and academic specializations offered under the College of Computer Studies (CCS) at FEU Diliman.
+          <p className="text-[#A1A1AA] text-base sm:text-lg leading-relaxed font-light mb-6">
+            Official announcements, tech events, workshops, and community dispatches from the Collective of Digital Xplorers at FEU Diliman.
           </p>
+
+          {/* Official @FEUD.CODX Quick Bar */}
+          <div className="flex flex-wrap items-center justify-center gap-3">
+            <a
+              href={OFFICIAL_FB_URL}
+              target="_blank"
+              rel="noopener noreferrer"
+              onClick={() => cyberAudio.playClick()}
+              className="min-h-[42px] px-4 py-2 rounded-xl btn-glass-gold text-xs font-mono font-bold flex items-center gap-2 transition-all active:scale-[0.98]"
+            >
+              <FacebookIcon className="w-4 h-4 text-[#FFD700]" />
+              <span>FOLLOW @FEUD.CODX ON FACEBOOK</span>
+              <ExternalLink className="w-3.5 h-3.5 text-[#FFD700]" aria-hidden="true" />
+            </a>
+
+            <button
+              type="button"
+              onClick={() => {
+                cyberAudio.playClick();
+                setShowLiveFbFeed((prev) => !prev);
+              }}
+              aria-expanded={showLiveFbFeed}
+              className="min-h-[42px] px-4 py-2 rounded-xl bg-white/[0.04] hover:bg-white/[0.08] border border-white/10 hover:border-[#FFD700]/40 text-xs font-mono text-slate-200 hover:text-[#FFD700] flex items-center gap-2 transition-all cursor-pointer"
+            >
+              <FacebookIcon className="w-3.5 h-3.5 text-[#8B5CF6]" />
+              <span>{showLiveFbFeed ? 'HIDE LIVE FB TIMELINE' : 'LIVE @FEUD.CODX TIMELINE'}</span>
+            </button>
+          </div>
         </motion.div>
 
+        {/* Optional On-Demand Live Facebook Timeline Plugin */}
+        <AnimatePresence>
+          {showLiveFbFeed && (
+            <motion.div
+              initial={{ opacity: 0, height: 0 }}
+              animate={{ opacity: 1, height: 'auto' }}
+              exit={{ opacity: 0, height: 0 }}
+              className="overflow-hidden max-w-xl mx-auto mb-12"
+            >
+              <div className="glass-panel p-4 sm:p-5 rounded-3xl border border-[#FFD700]/30 text-center space-y-3">
+                <div className="flex items-center justify-between text-xs font-mono text-slate-300 px-1">
+                  <span className="flex items-center gap-2 font-bold text-[#FFD700]">
+                    <FacebookIcon className="w-4 h-4 text-[#FFD700]" />
+                    <span>@FEUD.CODX LIVE TIMELINE</span>
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setShowLiveFbFeed(false)}
+                    className="text-slate-400 hover:text-white cursor-pointer"
+                  >
+                    CLOSE ✕
+                  </button>
+                </div>
+                <div className="rounded-2xl overflow-hidden bg-white mx-auto max-w-[500px]">
+                  <iframe
+                    title="CODX FEU Diliman Official Facebook Timeline"
+                    src="https://www.facebook.com/plugins/page.php?href=https%3A%2F%2Fwww.facebook.com%2FFEUD.CODX&tabs=timeline&width=500&height=560&small_header=true&adapt_container_width=true&hide_cover=false&show_facepile=false"
+                    width="500"
+                    height="560"
+                    style={{ border: 'none', overflow: 'hidden', width: '100%' }}
+                    scrolling="no"
+                    frameBorder="0"
+                    allowFullScreen
+                    allow="autoplay; clipboard-write; encrypted-media; picture-in-picture; web-share"
+                    loading="lazy"
+                  />
+                </div>
+              </div>
+            </motion.div>
+          )}
+        </AnimatePresence>
+
         {/* Filter & Search Bar */}
-        <div className="flex flex-col sm:flex-row items-center justify-between gap-4 mb-10 max-w-5xl mx-auto">
-          <div className="flex flex-wrap items-center gap-2" role="group" aria-label="Filter programs by category">
-            {categories.map((cat) => (
-              <button
-                key={cat}
-                onClick={() => {
-                  cyberAudio.playClick();
-                  setSelectedCategory(cat);
-                }}
-                aria-pressed={selectedCategory === cat}
-                className={`min-h-[40px] px-4 py-2 rounded-full text-xs font-mono transition-all active:scale-[0.98] cursor-pointer ${
-                  selectedCategory === cat
-                    ? 'bg-[#6D28D9] text-white font-bold shadow-[0_0_15px_rgba(109,40,217,0.4)] border border-white/20'
-                    : 'bg-white/[0.03] text-[#A1A1AA] hover:text-white border border-white/10'
-                }`}
-              >
-                {cat}
-              </button>
-            ))}
+        <div className="flex flex-col md:flex-row items-center justify-between gap-4 mb-10 max-w-6xl mx-auto">
+          <div className="flex flex-wrap items-center justify-center md:justify-start gap-2" role="group" aria-label="Filter articles and events by category">
+            {categories.map((cat) => {
+              const count =
+                cat === 'ALL'
+                  ? articles.length
+                  : articles.filter((a) => (a.category || '').toLowerCase() === cat.toLowerCase()).length;
+              return (
+                <button
+                  key={cat}
+                  type="button"
+                  onClick={() => {
+                    cyberAudio.playClick();
+                    setSelectedCategory(cat);
+                  }}
+                  aria-pressed={selectedCategory === cat}
+                  className={`min-h-[40px] px-4 py-2 rounded-full text-xs font-mono transition-all active:scale-[0.98] cursor-pointer ${
+                    selectedCategory === cat
+                      ? 'bg-[#6D28D9] text-white font-bold shadow-[0_0_15px_rgba(109,40,217,0.4)] border border-white/20'
+                      : 'bg-white/[0.03] text-[#A1A1AA] hover:text-white border border-white/10'
+                  }`}
+                >
+                  {cat} ({count})
+                </button>
+              );
+            })}
           </div>
 
-          <div className="relative w-full sm:w-72">
+          <div className="relative w-full md:w-72">
             <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" aria-hidden="true" />
             <input
               type="text"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              aria-label="Search degree programs and specializations"
-              placeholder="Search programs or focus areas..."
+              aria-label="Search articles, events, and Facebook posts"
+              placeholder="Search articles, events, tags..."
               className="glass-input w-full pl-9 pr-3 py-2 rounded-xl text-xs font-mono placeholder-slate-500 min-h-[44px]"
             />
           </div>
         </div>
 
-        {/* Dynamic Programs Grid: 2x2 Clean Responsive Cards */}
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-7 max-w-6xl mx-auto">
-          {filteredArticles.map((article, idx) => (
-            <motion.div
-              key={article.id}
-              initial={{ opacity: 0, y: 15 }}
-              whileInView={{ opacity: 1, y: 0 }}
-              viewport={{ once: true, margin: '-50px' }}
-              transition={{ duration: 0.5, delay: idx * 0.1, ease: [0.16, 1, 0.3, 1] }}
-              className="glass-card rounded-3xl overflow-hidden border border-white/10 hover:border-[#FFD700]/40 flex flex-col justify-between group transition-all duration-300 shadow-[0_4px_30px_rgba(0,0,0,0.5)] hover:shadow-[0_0_35px_rgba(255,215,0,0.14)]"
-            >
-              <div>
-                {/* Visual Header Banner */}
-                <div className="relative h-44 overflow-hidden bg-gradient-to-br from-[#1b0933]/90 via-[#0a0414] to-[#040108] border-b border-white/[0.08] flex items-center justify-center">
-                  
-                  {/* Subtle Grid Accent Pattern */}
-                  <div 
-                    className="absolute inset-0 opacity-15 pointer-events-none"
-                    style={{
-                      backgroundImage: 'radial-gradient(circle at 1px 1px, rgba(255,215,0,0.3) 1px, transparent 0)',
-                      backgroundSize: '20px 20px'
-                    }}
-                  />
-
-                  {article.imageUrl ? (
-                    <img 
-                      src={article.imageUrl} 
-                      alt={article.title}
-                      className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
-                    />
-                  ) : (
-                    <div className="relative z-10 flex flex-col items-center justify-center p-4 text-center">
-                      <div className="w-16 h-16 rounded-2xl bg-black/60 border border-[#FFD700]/30 shadow-[0_0_20px_rgba(255,215,0,0.18)] flex items-center justify-center mb-2 group-hover:scale-110 group-hover:border-[#FFD700] transition-all duration-300">
-                        {getProgramIcon(article)}
-                      </div>
-                      <span className="text-[10px] font-mono text-[#A1A1AA] uppercase tracking-wider font-semibold">
-                        {article.badge || 'COLLEGE OF COMPUTER STUDIES'}
-                      </span>
-                    </div>
-                  )}
-
-                  {/* Top Floating Badges */}
-                  <div className="absolute top-3 left-3 right-3 flex items-center justify-between text-[10px] font-mono z-20">
-                    <span className="px-2.5 py-1 rounded-full bg-black/90 backdrop-blur-md border border-[#FFD700]/40 text-[#FFD700] font-bold shadow-[0_0_12px_rgba(255,215,0,0.2)]">
-                      {article.category || 'Academic Program Spotlight'}
-                    </span>
-                    <span className="text-slate-300 px-2.5 py-1 rounded-full bg-black/80 backdrop-blur-md border border-white/10 font-bold">
-                      {article.programCode || article.date || 'CCS DEGREE'}
-                    </span>
-                  </div>
-                </div>
-
-                {/* Content Body */}
-                <div className="p-6 sm:p-7">
-                  
-                  {/* Program Title */}
-                  <h3 
+        {/* Articles & Events Cards Grid */}
+        {filteredArticles.length === 0 ? (
+          <div className="glass-panel max-w-xl mx-auto p-10 rounded-3xl border border-white/10 text-center space-y-3">
+            <FileText className="w-8 h-8 text-[#FFD700] mx-auto opacity-80" aria-hidden="true" />
+            <div className="font-['Space_Grotesk'] font-bold text-white text-lg">
+              No matching articles or events found
+            </div>
+            <p className="text-xs font-mono text-slate-400">
+              Try clearing your search filter or check @FEUD.CODX for the latest updates.
+            </p>
+          </div>
+        ) : (
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6 max-w-6xl mx-auto">
+            {filteredArticles.map((article, idx) => (
+              <motion.article
+                key={article.id}
+                initial={{ opacity: 0, y: 15 }}
+                whileInView={{ opacity: 1, y: 0 }}
+                viewport={{ once: true, margin: '-50px' }}
+                transition={{ duration: 0.45, delay: Math.min(idx * 0.07, 0.28), ease: [0.16, 1, 0.3, 1] }}
+                className="glass-card rounded-3xl overflow-hidden border border-white/10 hover:border-[#FFD700]/40 flex flex-col justify-between group transition-all duration-300 shadow-[0_8px_30px_rgba(0,0,0,0.5)]"
+              >
+                <div>
+                  {/* Cover Media */}
+                  <div
                     onClick={() => openArticle(article)}
-                    className="text-xl sm:text-2xl font-['Space_Grotesk'] font-bold text-white mb-3 hover:text-[#FFD700] transition-colors cursor-pointer leading-snug"
+                    className="relative h-48 overflow-hidden bg-gradient-to-br from-[#1b0933]/90 via-[#0a0414] to-[#040108] border-b border-white/[0.08] flex items-center justify-center cursor-pointer"
                   >
-                    {article.title}
-                  </h3>
-                  
-                  {/* Specialization Callout */}
-                  {article.specialization && (
-                    <div className="flex flex-wrap items-center gap-2 p-2.5 rounded-xl bg-white/[0.03] border border-white/[0.08] mb-4">
-                      <span className="text-[10px] font-mono text-[#A1A1AA] uppercase tracking-wider">
-                        SPECIALIZATION:
+                    {article.imageUrl ? (
+                      <img
+                        src={article.imageUrl}
+                        alt={article.title}
+                        loading="lazy"
+                        className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500"
+                      />
+                    ) : (
+                      <div className="relative z-10 flex flex-col items-center justify-center p-4 text-center">
+                        <div className="w-14 h-14 rounded-2xl bg-black/60 border border-[#FFD700]/30 shadow-[0_0_20px_rgba(255,215,0,0.18)] flex items-center justify-center mb-2 group-hover:scale-110 transition-transform">
+                          {getCategoryIcon(article.category)}
+                        </div>
+                        <span className="text-[10px] font-mono text-[#A1A1AA] uppercase tracking-wider font-semibold">
+                          {article.badge || 'CODX FEU DILIMAN'}
+                        </span>
+                      </div>
+                    )}
+
+                    {/* Floating Category & Date Pills */}
+                    <div className="absolute top-3 left-3 right-3 flex items-center justify-between gap-2 text-[10px] font-mono z-20">
+                      <span className="px-2.5 py-1 rounded-full bg-black/90 backdrop-blur-md border border-[#FFD700]/40 text-[#FFD700] font-bold">
+                        {article.category || 'Announcement'}
                       </span>
-                      <span className="text-xs font-mono font-bold text-[#FFD700]">
-                        {article.specialization}
-                      </span>
+                      {article.date && (
+                        <span className="text-slate-200 px-2.5 py-1 rounded-full bg-black/85 backdrop-blur-md border border-white/10 font-semibold">
+                          {article.date}
+                        </span>
+                      )}
                     </div>
+                  </div>
+
+                  {/* Card Body */}
+                  <div className="p-6">
+                    <div className="flex flex-wrap items-center gap-3 text-[11px] font-mono text-slate-400 mb-2.5">
+                      {article.author && <span>{article.author}</span>}
+                      {article.readTime && (
+                        <span className="inline-flex items-center gap-1 text-slate-400">
+                          <Clock className="w-3 h-3 text-[#FFD700]" aria-hidden="true" />
+                          <span>{article.readTime}</span>
+                        </span>
+                      )}
+                    </div>
+
+                    <h3
+                      onClick={() => openArticle(article)}
+                      className="text-lg sm:text-xl font-['Space_Grotesk'] font-bold text-white mb-2.5 hover:text-[#FFD700] transition-colors cursor-pointer leading-snug line-clamp-2"
+                    >
+                      {article.title}
+                    </h3>
+
+                    {article.location && (
+                      <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-white/[0.04] border border-white/[0.08] text-[11px] font-mono text-[#FFD700] mb-3">
+                        <MapPin className="w-3 h-3 text-[#FFD700] shrink-0" aria-hidden="true" />
+                        <span className="truncate">{article.location}</span>
+                      </div>
+                    )}
+
+                    <p className="text-slate-300 text-xs sm:text-sm font-light leading-relaxed mb-4 line-clamp-3">
+                      {article.excerpt || article.content}
+                    </p>
+
+                    {Array.isArray(article.tags) && article.tags.length > 0 && (
+                      <div className="flex flex-wrap gap-1.5">
+                        {article.tags.slice(0, 4).map((tag, i) => (
+                          <span
+                            key={i}
+                            className="px-2 py-0.5 rounded bg-white/[0.03] border border-white/[0.07] text-[10px] font-mono text-slate-300"
+                          >
+                            #{String(tag).replace(/^#/, '')}
+                          </span>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                </div>
+
+                {/* Card Footer */}
+                <div className="px-6 pb-6 pt-3 border-t border-white/[0.06] flex items-center justify-between gap-2">
+                  <button
+                    type="button"
+                    onClick={() => openArticle(article)}
+                    className="flex-1 min-h-[40px] px-3.5 py-2 rounded-xl bg-white/[0.04] hover:bg-white/[0.08] border border-white/10 hover:border-[#FFD700]/40 text-xs font-mono text-white hover:text-[#FFD700] flex items-center justify-center gap-1.5 transition-all active:scale-[0.98] cursor-pointer"
+                  >
+                    <BookOpen className="w-3.5 h-3.5 text-[#FFD700]" aria-hidden="true" />
+                    <span>Read Post</span>
+                  </button>
+
+                  {article.facebookUrl && (
+                    <a
+                      href={article.facebookUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      onClick={() => cyberAudio.playClick()}
+                      title="View post on Facebook"
+                      aria-label={`Open ${article.title} on Facebook`}
+                      className="min-h-[40px] px-3 py-2 rounded-xl bg-[#6D28D9]/25 hover:bg-[#6D28D9]/45 border border-[#8B5CF6]/40 text-purple-200 hover:text-white text-xs font-mono flex items-center justify-center gap-1.5 transition-all"
+                    >
+                      <FacebookIcon className="w-3.5 h-3.5 text-[#FFD700]" />
+                      <span>FB</span>
+                    </a>
                   )}
 
-                  {/* Academic Focus Box */}
-                  <div className="p-3.5 rounded-2xl bg-black/40 border border-white/[0.06] mb-4 space-y-1">
-                    <div className="text-[10px] font-mono text-[#FF7A00] font-bold uppercase tracking-wider flex items-center gap-1.5">
-                      <Sparkles className="w-3 h-3 text-[#FFD700]" aria-hidden="true" />
-                      <span>ACADEMIC FOCUS</span>
-                    </div>
-                    <p className="text-slate-300 text-xs sm:text-sm font-light leading-relaxed">
-                      {article.focus || article.excerpt}
-                    </p>
-                  </div>
-
-                  {/* Program Domain Tags */}
-                  <div className="flex flex-wrap gap-1.5 mb-2">
-                    {(article.tags || []).slice(0, 4).map((tag, i) => (
-                      <span key={i} className="px-2 py-0.5 rounded bg-white/[0.03] border border-white/[0.06] text-[10px] font-mono text-slate-300">
-                        #{tag}
-                      </span>
-                    ))}
-                  </div>
-
+                  {article.linkUrl && (
+                    <a
+                      href={article.linkUrl}
+                      target={article.linkUrl.startsWith('#') ? undefined : '_blank'}
+                      rel={article.linkUrl.startsWith('#') ? undefined : 'noopener noreferrer'}
+                      onClick={(e) => handleActionLink(e, article.linkUrl)}
+                      className="min-h-[40px] px-3 py-2 rounded-xl btn-glass-gold text-xs font-mono flex items-center justify-center gap-1 transition-all"
+                    >
+                      <span>{article.linkLabel || 'Open'}</span>
+                      {!article.linkUrl.startsWith('#') && (
+                        <ExternalLink className="w-3 h-3 text-[#FFD700]" aria-hidden="true" />
+                      )}
+                    </a>
+                  )}
                 </div>
-              </div>
+              </motion.article>
+            ))}
+          </div>
+        )}
 
-              {/* Bottom Actions */}
-              <div className="px-6 sm:px-7 pb-6 pt-3 border-t border-white/[0.06] flex items-center">
-                <button
-                  onClick={() => openArticle(article)}
-                  className="w-full min-h-[42px] px-4 py-2 rounded-xl bg-white/[0.04] hover:bg-white/[0.08] border border-white/10 hover:border-[#FFD700]/40 text-xs font-mono text-white flex items-center justify-center gap-2 transition-all active:scale-[0.98] cursor-pointer group-hover:text-[#FFD700]"
-                >
-                  <BookOpen className="w-3.5 h-3.5 text-[#FFD700]" aria-hidden="true" />
-                  <span>Program Details</span>
-                </button>
-              </div>
-            </motion.div>
-          ))}
-        </div>
-
-        {/* Modal: Full Degree Program Details */}
+        {/* Full Article / Event Reading Modal */}
         {activeArticleModal && (
-          <div 
+          <div
             className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/85 backdrop-blur-2xl"
             role="dialog"
             aria-modal="true"
@@ -271,81 +407,109 @@ export default function CommunityEvents() {
               if (e.target === e.currentTarget) setActiveArticleModal(null);
             }}
           >
-            <div className="glass-panel max-w-2xl w-full p-6 sm:p-8 rounded-3xl border border-white/15 max-h-[85vh] overflow-y-auto bg-[#0c0618]/95 shadow-2xl">
-              <div className="flex justify-between items-start mb-4">
+            <div className="glass-panel max-w-2xl w-full p-6 sm:p-8 rounded-3xl border border-white/15 max-h-[88vh] overflow-y-auto bg-[#0c0618]/95 shadow-2xl">
+              <div className="flex justify-between items-start gap-4 mb-4">
                 <div>
                   <div className="flex flex-wrap items-center gap-2 mb-2">
                     <span className="text-[10px] font-mono px-2.5 py-0.5 rounded-full bg-[#6D28D9]/40 text-[#FFD700] border border-[#FFD700]/30 uppercase font-bold">
-                      {activeArticleModal.category || 'Academic Program Spotlight'}
+                      {activeArticleModal.category || 'Announcement'}
                     </span>
-                    {activeArticleModal.programCode && (
-                      <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-white/[0.06] text-white border border-white/10 font-bold">
-                        {activeArticleModal.programCode}
+                    {activeArticleModal.badge && (
+                      <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-white/[0.06] text-slate-200 border border-white/10 font-semibold">
+                        {activeArticleModal.badge}
+                      </span>
+                    )}
+                    {activeArticleModal.date && (
+                      <span className="text-[10px] font-mono text-slate-400">
+                        {activeArticleModal.date}
                       </span>
                     )}
                   </div>
-                  <h3 id="article-modal-title" className="text-xl sm:text-2xl font-bold font-['Space_Grotesk'] text-white">
+                  <h3 id="article-modal-title" className="text-xl sm:text-2xl font-bold font-['Space_Grotesk'] text-white leading-snug">
                     {activeArticleModal.title}
                   </h3>
-                  <div className="text-xs font-mono text-[#A1A1AA] mt-1">
-                    FEU Diliman • College of Computer Studies (CCS)
+                  <div className="flex flex-wrap items-center gap-3 text-xs font-mono text-[#A1A1AA] mt-1.5">
+                    <span>{activeArticleModal.author || 'CODX FEU Diliman'}</span>
+                    {activeArticleModal.location && (
+                      <span className="inline-flex items-center gap-1 text-[#FFD700]">
+                        <MapPin className="w-3.5 h-3.5" aria-hidden="true" />
+                        <span>{activeArticleModal.location}</span>
+                      </span>
+                    )}
                   </div>
                 </div>
+
                 <button
+                  type="button"
                   onClick={() => setActiveArticleModal(null)}
-                  aria-label="Close program details modal"
-                  className="min-h-[40px] min-w-[40px] rounded-full bg-white/[0.05] hover:bg-white/[0.1] border border-white/10 text-slate-400 hover:text-white flex items-center justify-center transition-colors cursor-pointer"
+                  aria-label="Close article modal"
+                  className="min-h-[40px] min-w-[40px] rounded-full bg-white/[0.05] hover:bg-white/[0.1] border border-white/10 text-slate-400 hover:text-white flex items-center justify-center transition-colors cursor-pointer shrink-0"
                 >
                   <X className="w-4 h-4" aria-hidden="true" />
                 </button>
               </div>
 
-              {/* Specialization Callout in Modal */}
-              {activeArticleModal.specialization && (
-                <div className="p-3.5 rounded-2xl bg-[#1b0933]/60 border border-[#FFD700]/30 mb-5">
-                  <div className="text-[10px] font-mono text-slate-400 uppercase tracking-widest mb-0.5">
-                    OFFICIAL SPECIALIZATION TRACK:
-                  </div>
-                  <div className="text-base font-mono font-bold text-[#FFD700]">
-                    {activeArticleModal.specialization}
-                  </div>
+              {activeArticleModal.imageUrl && (
+                <div className="rounded-2xl overflow-hidden mb-5 border border-white/10 bg-black/70 flex items-center justify-center">
+                  <img
+                    src={activeArticleModal.imageUrl}
+                    alt={activeArticleModal.title}
+                    className="max-h-80 w-full object-contain"
+                  />
                 </div>
               )}
 
-              {/* Focus Summary */}
-              {activeArticleModal.focus && (
-                <div className="p-4 rounded-2xl bg-black/60 border border-white/10 mb-5 space-y-1.5">
-                  <div className="text-[11px] font-mono font-bold text-[#FF7A00] uppercase tracking-wider flex items-center gap-1.5">
-                    <Sparkles className="w-3.5 h-3.5 text-[#FFD700]" aria-hidden="true" />
-                    <span>CURRICULUM FOCUS & COMPETENCIES</span>
-                  </div>
-                  <p className="text-slate-200 text-sm leading-relaxed font-light">
-                    {activeArticleModal.focus}
-                  </p>
-                </div>
-              )}
-
-              {/* Comprehensive Description */}
-              <div className="text-slate-300 text-sm leading-relaxed font-light mb-6 whitespace-pre-line font-sans">
+              <div className="text-slate-200 text-sm sm:text-base leading-relaxed font-light mb-6 whitespace-pre-line font-sans">
                 {activeArticleModal.content || activeArticleModal.excerpt}
               </div>
 
-              {/* Tags */}
-              {activeArticleModal.tags && (
+              {Array.isArray(activeArticleModal.tags) && activeArticleModal.tags.length > 0 && (
                 <div className="flex flex-wrap gap-2 mb-6">
                   {activeArticleModal.tags.map((tag, i) => (
-                    <span key={i} className="px-2.5 py-1 rounded-lg bg-white/[0.03] border border-white/10 text-xs font-mono text-slate-300">
-                      #{tag}
+                    <span
+                      key={i}
+                      className="px-2.5 py-1 rounded-lg bg-white/[0.03] border border-white/10 text-xs font-mono text-slate-300"
+                    >
+                      #{String(tag).replace(/^#/, '')}
                     </span>
                   ))}
                 </div>
               )}
 
-              {/* Modal Footer Actions */}
-              <div className="pt-4 border-t border-white/10 flex items-center justify-end">
+              <div className="pt-4 border-t border-white/10 flex flex-wrap items-center justify-between gap-3">
+                <div className="flex flex-wrap items-center gap-2">
+                  {activeArticleModal.facebookUrl && (
+                    <a
+                      href={activeArticleModal.facebookUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="min-h-[42px] px-4 py-2 rounded-xl bg-[#6D28D9]/30 hover:bg-[#6D28D9]/50 border border-[#8B5CF6]/40 text-white font-mono text-xs font-bold flex items-center gap-2 transition-all"
+                    >
+                      <FacebookIcon className="w-4 h-4 text-[#FFD700]" />
+                      <span>VIEW ON FACEBOOK</span>
+                      <ExternalLink className="w-3.5 h-3.5 text-[#FFD700]" aria-hidden="true" />
+                    </a>
+                  )}
+                  {activeArticleModal.linkUrl && (
+                    <a
+                      href={activeArticleModal.linkUrl}
+                      target={activeArticleModal.linkUrl.startsWith('#') ? undefined : '_blank'}
+                      rel={activeArticleModal.linkUrl.startsWith('#') ? undefined : 'noopener noreferrer'}
+                      onClick={(e) => handleActionLink(e, activeArticleModal.linkUrl)}
+                      className="min-h-[42px] px-4 py-2 rounded-xl btn-glass-gold font-mono text-xs font-bold flex items-center gap-2 transition-all"
+                    >
+                      <span>{activeArticleModal.linkLabel || 'OPEN LINK'}</span>
+                      {!activeArticleModal.linkUrl.startsWith('#') && (
+                        <ExternalLink className="w-3.5 h-3.5 text-[#FFD700]" aria-hidden="true" />
+                      )}
+                    </a>
+                  )}
+                </div>
+
                 <button
+                  type="button"
                   onClick={() => setActiveArticleModal(null)}
-                  className="min-h-[44px] px-6 py-2 rounded-xl bg-white/[0.05] hover:bg-white/[0.1] border border-white/10 text-xs font-mono text-slate-300 hover:text-white transition-all cursor-pointer"
+                  className="min-h-[42px] px-6 py-2 rounded-xl bg-white/[0.06] hover:bg-white/[0.12] border border-white/10 text-xs font-mono text-slate-200 hover:text-white transition-all cursor-pointer"
                 >
                   CLOSE
                 </button>
