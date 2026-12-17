@@ -1246,7 +1246,7 @@ function renderAdminModal() {
             <input type="text" id="lite-frame-event" class="lite-admin-input" placeholder="Event Name" value="FEU Diliman Tech Event" />
             <input type="text" id="lite-frame-badge" class="lite-admin-input" placeholder="Badge Label" value="EVENT 2026" />
             <input type="text" id="lite-frame-color" class="lite-admin-input" placeholder="Accent Hex Color" value="#FFD700" />
-            <button type="submit" class="lite-admin-btn">PUBLISH FRAME TO PFP GENERATOR</button>
+            <button type="submit" id="lite-frame-submit" class="lite-admin-btn">PUBLISH</button>
           </form>
         </div>
         <div class="lite-admin-list">
@@ -1541,15 +1541,18 @@ function renderAdminModal() {
   // Bind Event Frames Tab handlers
   const frameFile = document.getElementById('lite-frame-file');
   if (frameFile) {
-    frameFile.addEventListener('change', (e) => {
+    frameFile.addEventListener('change', async (e) => {
       const f = e.target.files && e.target.files[0];
       if (!f) return;
-      const reader = new FileReader();
-      reader.onload = (ev) => {
-        pendingFrameOverlay = ev.target.result;
+      const optimized = await firebaseData.optimizeImageDataUrl(f, {
+        maxDim: 900,
+        maxChars: 680000,
+        keepAlpha: true,
+      });
+      if (optimized) {
+        pendingFrameOverlay = optimized;
         showToast('PNG frame overlay loaded.');
-      };
-      reader.readAsDataURL(f);
+      }
     });
   }
 
@@ -1557,17 +1560,30 @@ function renderAdminModal() {
   if (frameForm) {
     frameForm.addEventListener('submit', async (e) => {
       e.preventDefault();
-      await firebaseData.addFrame({
-        title: document.getElementById('lite-frame-title').value.trim(),
-        event: document.getElementById('lite-frame-event').value.trim(),
-        badge: document.getElementById('lite-frame-badge').value.trim(),
-        accentColor: document.getElementById('lite-frame-color').value.trim() || '#FFD700',
-        styleType: pendingFrameOverlay ? 'custom-png' : 'neon-apex',
-        overlayUrl: pendingFrameOverlay || '',
-      });
-      pendingFrameOverlay = '';
-      showToast('Frame published across Full & Lite PFP Generators.');
-      renderAdminModal();
+      const submitBtn = document.getElementById('lite-frame-submit');
+      if (submitBtn) {
+        submitBtn.disabled = true;
+        submitBtn.textContent = 'PUBLISHING...';
+      }
+      try {
+        await firebaseData.addFrame({
+          title: document.getElementById('lite-frame-title').value.trim(),
+          event: document.getElementById('lite-frame-event').value.trim(),
+          badge: document.getElementById('lite-frame-badge').value.trim(),
+          accentColor: document.getElementById('lite-frame-color').value.trim() || '#FFD700',
+          styleType: pendingFrameOverlay ? 'custom-png' : 'neon-apex',
+          overlayUrl: pendingFrameOverlay || '',
+        });
+        pendingFrameOverlay = '';
+        cyberAudio.playChime(659.25, 0.35);
+        showToast('Frame published across Full & Lite PFP Generators.');
+        renderAdminModal();
+      } finally {
+        if (submitBtn) {
+          submitBtn.disabled = false;
+          submitBtn.textContent = 'PUBLISH';
+        }
+      }
     });
   }
 

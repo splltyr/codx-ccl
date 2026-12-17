@@ -58,6 +58,7 @@ export default function AdminPortal({ isOpen, onClose, onShowToast }) {
   const memberFileInputRef = useRef(null);
 
   // Tab 1: Event Frame Form State
+  const [isPublishingFrame, setIsPublishingFrame] = useState(false);
   const [frameForm, setFrameForm] = useState({
     title: '',
     event: 'FEU Diliman Tech Fest',
@@ -162,44 +163,69 @@ export default function AdminPortal({ isOpen, onClose, onShowToast }) {
   };
 
   // frame upload & crud
-  const handleFrameFileUpload = (e) => {
+  const handleFrameFileUpload = async (e) => {
     const file = e.target.files && e.target.files[0];
     if (!file) return;
 
     cyberAudio.playClick();
-    const reader = new FileReader();
-    reader.onload = (event) => {
-      setFrameForm((prev) => ({
-        ...prev,
-        overlayUrl: event.target.result,
-        styleType: 'custom-png'
-      }));
-      if (onShowToast) onShowToast('Custom PNG overlay file loaded into preview!');
-    };
-    reader.readAsDataURL(file);
+    const optimized = await firebaseData.optimizeImageDataUrl(file, {
+      maxDim: 900,
+      maxChars: 680000,
+      keepAlpha: true
+    });
+    e.target.value = '';
+    if (!optimized) {
+      if (onShowToast) onShowToast('Could not load PNG file. Please try another image.');
+      return;
+    }
+    setFrameForm((prev) => ({
+      ...prev,
+      overlayUrl: optimized,
+      styleType: 'custom-png'
+    }));
+    if (onShowToast) onShowToast('Custom PNG overlay loaded into preview!');
   };
 
   const handleAddFrame = async (e) => {
     e.preventDefault();
+    if (isPublishingFrame) return;
     cyberAudio.playClick();
 
     if (!frameForm.title.trim()) {
-      alert('Please enter a frame title.');
+      if (onShowToast) onShowToast('Please enter a frame title.');
       return;
     }
 
-    await firebaseData.addFrame(frameForm);
-    if (onShowToast) onShowToast('Official event frame overlay published to PFP Generator!');
+    setIsPublishingFrame(true);
+    try {
+      await firebaseData.addFrame({
+        ...frameForm,
+        title: frameForm.title.trim(),
+        event: frameForm.event.trim() || 'FEU Diliman Event',
+        badge: frameForm.badge.trim() || 'EVENT 2026',
+        accentColor: frameForm.accentColor || '#8B5CF6'
+      });
+      cyberAudio.playChime(659.25, 0.35);
+      if (onShowToast) onShowToast('Event frame published to PFP Generator!');
 
-    setFrameForm({
-      title: '',
-      event: 'FEU Diliman Tech Fest',
-      badge: 'EVENT 2026',
-      accentColor: '#a855f7',
-      styleType: 'custom-png',
-      overlayUrl: '',
-      description: ''
-    });
+      if (frameFileInputRef.current) {
+        frameFileInputRef.current.value = '';
+      }
+      setFrameForm({
+        title: '',
+        event: 'FEU Diliman Tech Fest',
+        badge: 'EVENT 2026',
+        accentColor: '#a855f7',
+        styleType: 'custom-png',
+        overlayUrl: '',
+        description: ''
+      });
+    } catch (err) {
+      console.error('Publish frame error:', err);
+      if (onShowToast) onShowToast('Failed to publish frame. Please try a smaller PNG.');
+    } finally {
+      setIsPublishingFrame(false);
+    }
   };
 
   const handleDeleteFrame = async (id, title) => {
@@ -211,20 +237,24 @@ export default function AdminPortal({ isOpen, onClose, onShowToast }) {
   };
 
   // articles & dispatches
-  const handleArticleImageUpload = (e) => {
+  const handleArticleImageUpload = async (e) => {
     const file = e.target.files && e.target.files[0];
     if (!file) return;
 
     cyberAudio.playClick();
-    const reader = new FileReader();
-    reader.onload = (event) => {
+    const optimized = await firebaseData.optimizeImageDataUrl(file, {
+      maxDim: 1100,
+      maxChars: 680000,
+      keepAlpha: false
+    });
+    e.target.value = '';
+    if (optimized) {
       setArticleForm((prev) => ({
         ...prev,
-        imageUrl: event.target.result
+        imageUrl: optimized
       }));
       if (onShowToast) onShowToast('Article image uploaded!');
-    };
-    reader.readAsDataURL(file);
+    }
   };
 
   const handleSaveArticle = async (e) => {
@@ -282,20 +312,24 @@ export default function AdminPortal({ isOpen, onClose, onShowToast }) {
   };
 
   // team roster
-  const handleMemberAvatarUpload = (e) => {
+  const handleMemberAvatarUpload = async (e) => {
     const file = e.target.files && e.target.files[0];
     if (!file) return;
 
     cyberAudio.playClick();
-    const reader = new FileReader();
-    reader.onload = (event) => {
+    const optimized = await firebaseData.optimizeImageDataUrl(file, {
+      maxDim: 512,
+      maxChars: 450000,
+      keepAlpha: true
+    });
+    e.target.value = '';
+    if (optimized) {
       setMemberForm((prev) => ({
         ...prev,
-        avatar: event.target.result
+        avatar: optimized
       }));
       if (onShowToast) onShowToast('Officer avatar loaded!');
-    };
-    reader.readAsDataURL(file);
+    }
   };
 
   const handleSaveMember = async (e) => {
@@ -710,7 +744,7 @@ export default function AdminPortal({ isOpen, onClose, onShowToast }) {
                             />
                             <input 
                               type="color" 
-                              value={frameForm.accentColor || '#a855f7'}
+                              value={/^#[0-9a-fA-F]{6}$/.test(frameForm.accentColor || '') ? frameForm.accentColor : '#a855f7'}
                               onChange={(e) => setFrameForm({ ...frameForm, accentColor: e.target.value })}
                               className="w-10 h-10 rounded-xl bg-transparent border border-white/20 cursor-pointer"
                               aria-label="Color Picker"
@@ -721,9 +755,10 @@ export default function AdminPortal({ isOpen, onClose, onShowToast }) {
 
                       <button
                         type="submit"
-                        className="w-full min-h-[44px] py-3 rounded-xl btn-primary-purple font-mono text-xs font-bold tracking-wider transition-all mt-2 active:scale-[0.98]"
+                        disabled={isPublishingFrame}
+                        className="w-full min-h-[44px] py-3 rounded-xl btn-primary-purple font-mono text-xs font-bold tracking-wider transition-all mt-2 active:scale-[0.98] cursor-pointer disabled:opacity-50"
                       >
-                        PUBLISH TO ACTIVE FRAME SELECTOR
+                        {isPublishingFrame ? 'PUBLISHING...' : 'PUBLISH'}
                       </button>
                     </form>
                   </div>

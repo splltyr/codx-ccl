@@ -30,15 +30,18 @@ export default function PfpGenerator({ onShowToast }) {
   // Subscribe to frames from Firebase
   useEffect(() => {
     const unsub = firebaseData.subscribeFrames((items) => {
-      setFrames(items || []);
-      if (items && items.length > 0 && !selectedFrame) {
-        setSelectedFrame(items[0]);
-      }
+      const list = items || [];
+      setFrames(list);
+      setSelectedFrame((prev) => {
+        if (list.length === 0) return null;
+        if (!prev || !list.some((f) => f.id === prev.id)) return list[0];
+        return prev;
+      });
     });
     return () => {
       if (typeof unsub === 'function') unsub();
     };
-  }, [selectedFrame]);
+  }, []);
 
   // Load custom PNG overlay if present on selected frame
   useEffect(() => {

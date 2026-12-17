@@ -794,6 +794,130 @@ class FirebaseDataService {
     });
   }
 
+  _safeSetLocal(key, value) {
+    if (!this._memCache) this._memCache = {};
+    this._memCache[key] = value;
+    try {
+      localStorage.setItem(key, JSON.stringify(value));
+    } catch (err) {
+      console.warn(`localStorage quota warning for ${key}:`, err);
+    }
+  }
+
+  _safeGetLocal(key, fallback) {
+    if (this._memCache && Array.isArray(this._memCache[key])) {
+      return this._memCache[key];
+    }
+    try {
+      const data = localStorage.getItem(key);
+      return data ? JSON.parse(data) : fallback;
+    } catch {
+      return fallback;
+    }
+  }
+
+  _cleanDoc(obj) {
+    const out = {};
+    Object.keys(obj || {}).forEach((k) => {
+      if (obj[k] !== undefined) out[k] = obj[k];
+    });
+    return out;
+  }
+
+  // Transparent-safe image optimizer so high-res PNG frames & photos always fit Firestore's 1 MiB limit
+  async optimizeImageDataUrl(fileOrDataUrl, options = {}) {
+    if (!fileOrDataUrl) return '';
+    const maxDimStart = options.maxDim || 900;
+    const maxChars = options.maxChars || 680000;
+    const keepAlpha = options.keepAlpha !== false;
+
+    if (typeof fileOrDataUrl === 'string') {
+      if (!fileOrDataUrl.startsWith('data:image/')) return fileOrDataUrl;
+      if (fileOrDataUrl.length <= maxChars) return fileOrDataUrl;
+    }
+
+    return new Promise((resolve) => {
+      let objectUrl = null;
+      const cleanup = () => {
+        if (objectUrl) {
+          try { URL.revokeObjectURL(objectUrl); } catch {}
+          objectUrl = null;
+        }
+      };
+
+      const img = new Image();
+      img.onload = () => {
+        try {
+          const origW = img.naturalWidth || img.width || 600;
+          const origH = img.naturalHeight || img.height || 600;
+          const dims = [maxDimStart, 720, 600, 480];
+          const qualities = [0.9, 0.82, 0.72, 0.62];
+          let best = '';
+
+          for (const targetDim of dims) {
+            const scale = Math.min(1, targetDim / Math.max(origW, origH, 1));
+            const w = Math.max(1, Math.round(origW * scale));
+            const h = Math.max(1, Math.round(origH * scale));
+            const canvas = document.createElement('canvas');
+            canvas.width = w;
+            canvas.height = h;
+            const ctx = canvas.getContext('2d');
+            if (!ctx) break;
+            ctx.clearRect(0, 0, w, h);
+            ctx.imageSmoothingEnabled = true;
+            ctx.imageSmoothingQuality = 'high';
+            ctx.drawImage(img, 0, 0, w, h);
+
+            for (const q of qualities) {
+              // image/webp preserves full 8-bit alpha transparency at ~10x smaller size than PNG
+              let candidate = canvas.toDataURL('image/webp', q);
+              if (!candidate.startsWith('data:image/webp')) {
+                candidate = keepAlpha
+                  ? canvas.toDataURL('image/png')
+                  : canvas.toDataURL('image/jpeg', q);
+              }
+              best = candidate;
+              if (candidate.length <= maxChars) {
+                cleanup();
+                resolve(candidate);
+                return;
+              }
+              if (candidate.startsWith('data:image/png')) {
+                // PNG ignores quality argument, so step down dimension instead
+                break;
+              }
+            }
+          }
+
+          cleanup();
+          resolve(best || (typeof fileOrDataUrl === 'string' ? fileOrDataUrl : ''));
+        } catch {
+          cleanup();
+          resolve(typeof fileOrDataUrl === 'string' ? fileOrDataUrl : '');
+        }
+      };
+
+      img.onerror = () => {
+        cleanup();
+        if (typeof fileOrDataUrl === 'string') {
+          resolve(fileOrDataUrl);
+        } else {
+          const fallbackReader = new FileReader();
+          fallbackReader.onload = (ev) => resolve(String(ev.target?.result || ''));
+          fallbackReader.onerror = () => resolve('');
+          fallbackReader.readAsDataURL(fileOrDataUrl);
+        }
+      };
+
+      if (typeof fileOrDataUrl === 'string') {
+        img.src = fileOrDataUrl;
+      } else {
+        objectUrl = URL.createObjectURL(fileOrDataUrl);
+        img.src = objectUrl;
+      }
+    });
+  }
+
   async _ensureSeeded(colName, localGetter) {
     if (!this.isFirebaseReady || !this.db || this._seededCols[colName]) return;
     try {
@@ -839,11 +963,7 @@ class FirebaseDataService {
                       : d.data().createdAt
                 }))
               );
-              try {
-                localStorage.setItem(storageKey, JSON.stringify(items));
-              } catch {
-                // ignore quota errors
-              }
+              this._safeSetLocal(storageKey, items);
               callback(items);
             } else {
               callback(localGetter());
@@ -882,21 +1002,27 @@ class FirebaseDataService {
   }
 
   getLocalFrames() {
-    try {
-      const data = localStorage.getItem(STORAGE_KEYS.FRAMES);
-      return data ? JSON.parse(data) : INITIAL_FRAMES;
-    } catch {
-      return INITIAL_FRAMES;
-    }
+    return this._safeGetLocal(STORAGE_KEYS.FRAMES, INITIAL_FRAMES);
   }
 
   async addFrame(frameData) {
     const current = this.getLocalFrames();
-    const newFrame = {
+    let overlayUrl = frameData.overlayUrl || '';
+    if (overlayUrl && overlayUrl.startsWith('data:image/')) {
+      overlayUrl = await this.optimizeImageDataUrl(overlayUrl, {
+        maxDim: 900,
+        maxChars: 680000,
+        keepAlpha: true
+      });
+    }
+
+    const newFrame = this._cleanDoc({
       ...frameData,
+      overlayUrl,
+      styleType: overlayUrl ? 'custom-png' : (frameData.styleType || 'neon-apex'),
       id: 'frame-' + Date.now(),
       _order: -Date.now()
-    };
+    });
 
     if (this.isFirebaseReady && this.db) {
       try {
@@ -908,7 +1034,7 @@ class FirebaseDataService {
     }
 
     const updated = [newFrame, ...current];
-    localStorage.setItem(STORAGE_KEYS.FRAMES, JSON.stringify(updated));
+    this._safeSetLocal(STORAGE_KEYS.FRAMES, updated);
     this.listeners.frames.forEach((cb) => cb(updated));
     return newFrame;
   }
@@ -925,7 +1051,7 @@ class FirebaseDataService {
     }
 
     const updated = current.filter((f) => f.id !== id);
-    localStorage.setItem(STORAGE_KEYS.FRAMES, JSON.stringify(updated));
+    this._safeSetLocal(STORAGE_KEYS.FRAMES, updated);
     this.listeners.frames.forEach((cb) => cb(updated));
     return true;
   }
@@ -942,27 +1068,31 @@ class FirebaseDataService {
   }
 
   getLocalArticles() {
-    try {
-      const data = localStorage.getItem(STORAGE_KEYS.ARTICLES);
-      return data ? JSON.parse(data) : INITIAL_ARTICLES;
-    } catch {
-      return INITIAL_ARTICLES;
-    }
+    return this._safeGetLocal(STORAGE_KEYS.ARTICLES, INITIAL_ARTICLES);
   }
 
   async addArticle(data) {
     const current = this.getLocalArticles();
     const nowTs = Date.now();
-    const newArt = {
+    let imageUrl = data.imageUrl || '';
+    if (imageUrl && imageUrl.startsWith('data:image/')) {
+      imageUrl = await this.optimizeImageDataUrl(imageUrl, {
+        maxDim: 1100,
+        maxChars: 680000,
+        keepAlpha: false
+      });
+    }
+    const newArt = this._cleanDoc({
       author: 'CODX FEU Diliman',
       category: 'Announcement',
       badge: '@FEUD.CODX',
       readTime: '2 min read',
       facebookUrl: 'https://www.facebook.com/FEUD.CODX',
       ...data,
+      imageUrl,
       id: data.id || 'art-' + nowTs + '-' + Math.floor(Math.random() * 1000),
       _order: typeof data._order === 'number' ? data._order : -nowTs
-    };
+    });
     if (this.isFirebaseReady && this.db) {
       try {
         await this._ensureSeeded('codx_articles', () => current);
@@ -975,7 +1105,7 @@ class FirebaseDataService {
       }
     }
     const updated = [newArt, ...current];
-    localStorage.setItem(STORAGE_KEYS.ARTICLES, JSON.stringify(updated));
+    this._safeSetLocal(STORAGE_KEYS.ARTICLES, updated);
     this.listeners.articles.forEach((cb) => cb(updated));
     return newArt;
   }
@@ -1135,17 +1265,25 @@ class FirebaseDataService {
 
   async updateArticle(id, data) {
     const current = this.getLocalArticles();
-    const updated = current.map((a) => (a.id === id ? { ...a, ...data } : a));
+    const patch = { ...data };
+    if (patch.imageUrl && String(patch.imageUrl).startsWith('data:image/')) {
+      patch.imageUrl = await this.optimizeImageDataUrl(patch.imageUrl, {
+        maxDim: 1100,
+        maxChars: 680000,
+        keepAlpha: false
+      });
+    }
+    const updated = current.map((a) => (a.id === id ? this._cleanDoc({ ...a, ...patch }) : a));
     if (this.isFirebaseReady && this.db) {
       try {
         await this._ensureSeeded('codx_articles', () => current);
-        const target = updated.find((a) => a.id === id) || data;
+        const target = updated.find((a) => a.id === id) || this._cleanDoc(patch);
         await setDoc(doc(this.db, 'codx_articles', id), target, { merge: true });
       } catch (err) {
         console.warn('Update article Firestore fallback:', err);
       }
     }
-    localStorage.setItem(STORAGE_KEYS.ARTICLES, JSON.stringify(updated));
+    this._safeSetLocal(STORAGE_KEYS.ARTICLES, updated);
     this.listeners.articles.forEach((cb) => cb(updated));
     return true;
   }
@@ -1161,7 +1299,7 @@ class FirebaseDataService {
       }
     }
     const updated = current.filter((a) => a.id !== id);
-    localStorage.setItem(STORAGE_KEYS.ARTICLES, JSON.stringify(updated));
+    this._safeSetLocal(STORAGE_KEYS.ARTICLES, updated);
     this.listeners.articles.forEach((cb) => cb(updated));
     return true;
   }
@@ -1178,21 +1316,25 @@ class FirebaseDataService {
   }
 
   getLocalTeam() {
-    try {
-      const data = localStorage.getItem(STORAGE_KEYS.TEAM);
-      return data ? JSON.parse(data) : INITIAL_TEAM;
-    } catch {
-      return INITIAL_TEAM;
-    }
+    return this._safeGetLocal(STORAGE_KEYS.TEAM, INITIAL_TEAM);
   }
 
   async addTeamMember(data) {
     const current = this.getLocalTeam();
-    const newMember = {
+    let avatar = data.avatar || null;
+    if (avatar && String(avatar).startsWith('data:image/')) {
+      avatar = await this.optimizeImageDataUrl(avatar, {
+        maxDim: 512,
+        maxChars: 450000,
+        keepAlpha: true
+      });
+    }
+    const newMember = this._cleanDoc({
       ...data,
+      avatar,
       id: 'team-' + Date.now(),
       _order: current.length + 1
-    };
+    });
     if (this.isFirebaseReady && this.db) {
       try {
         await this._ensureSeeded('codx_officers', () => current);
@@ -1202,24 +1344,32 @@ class FirebaseDataService {
       }
     }
     const updated = [...current, newMember];
-    localStorage.setItem(STORAGE_KEYS.TEAM, JSON.stringify(updated));
+    this._safeSetLocal(STORAGE_KEYS.TEAM, updated);
     this.listeners.team.forEach((cb) => cb(updated));
     return newMember;
   }
 
   async updateTeamMember(id, data) {
     const current = this.getLocalTeam();
-    const updated = current.map((m) => (m.id === id ? { ...m, ...data } : m));
+    const patch = { ...data };
+    if (patch.avatar && String(patch.avatar).startsWith('data:image/')) {
+      patch.avatar = await this.optimizeImageDataUrl(patch.avatar, {
+        maxDim: 512,
+        maxChars: 450000,
+        keepAlpha: true
+      });
+    }
+    const updated = current.map((m) => (m.id === id ? this._cleanDoc({ ...m, ...patch }) : m));
     if (this.isFirebaseReady && this.db) {
       try {
         await this._ensureSeeded('codx_officers', () => current);
-        const target = updated.find((m) => m.id === id) || data;
+        const target = updated.find((m) => m.id === id) || this._cleanDoc(patch);
         await setDoc(doc(this.db, 'codx_officers', id), target, { merge: true });
       } catch (err) {
         console.warn('Update team member Firestore fallback:', err);
       }
     }
-    localStorage.setItem(STORAGE_KEYS.TEAM, JSON.stringify(updated));
+    this._safeSetLocal(STORAGE_KEYS.TEAM, updated);
     this.listeners.team.forEach((cb) => cb(updated));
     return true;
   }
@@ -1235,7 +1385,7 @@ class FirebaseDataService {
       }
     }
     const updated = current.filter((m) => m.id !== id);
-    localStorage.setItem(STORAGE_KEYS.TEAM, JSON.stringify(updated));
+    this._safeSetLocal(STORAGE_KEYS.TEAM, updated);
     this.listeners.team.forEach((cb) => cb(updated));
     return true;
   }
@@ -1252,21 +1402,16 @@ class FirebaseDataService {
   }
 
   getLocalTracks() {
-    try {
-      const data = localStorage.getItem(STORAGE_KEYS.TRACKS);
-      return data ? JSON.parse(data) : INITIAL_TRACKS;
-    } catch {
-      return INITIAL_TRACKS;
-    }
+    return this._safeGetLocal(STORAGE_KEYS.TRACKS, INITIAL_TRACKS);
   }
 
   async addTrack(trackData) {
     const current = this.getLocalTracks();
-    const newTrack = {
+    const newTrack = this._cleanDoc({
       ...trackData,
       id: 'track-' + Date.now(),
       _order: current.length + 1
-    };
+    });
     if (this.isFirebaseReady && this.db) {
       try {
         await this._ensureSeeded('codx_committees', () => current);
@@ -1276,24 +1421,24 @@ class FirebaseDataService {
       }
     }
     const updated = [...current, newTrack];
-    localStorage.setItem(STORAGE_KEYS.TRACKS, JSON.stringify(updated));
+    this._safeSetLocal(STORAGE_KEYS.TRACKS, updated);
     this.listeners.tracks.forEach((cb) => cb(updated));
     return newTrack;
   }
 
   async updateTrack(id, data) {
     const current = this.getLocalTracks();
-    const updated = current.map((t) => (t.id === id ? { ...t, ...data } : t));
+    const updated = current.map((t) => (t.id === id ? this._cleanDoc({ ...t, ...data }) : t));
     if (this.isFirebaseReady && this.db) {
       try {
         await this._ensureSeeded('codx_committees', () => current);
-        const target = updated.find((t) => t.id === id) || data;
+        const target = updated.find((t) => t.id === id) || this._cleanDoc(data);
         await setDoc(doc(this.db, 'codx_committees', id), target, { merge: true });
       } catch (err) {
         console.warn('Update track Firestore fallback:', err);
       }
     }
-    localStorage.setItem(STORAGE_KEYS.TRACKS, JSON.stringify(updated));
+    this._safeSetLocal(STORAGE_KEYS.TRACKS, updated);
     this.listeners.tracks.forEach((cb) => cb(updated));
     return true;
   }
@@ -1309,7 +1454,7 @@ class FirebaseDataService {
       }
     }
     const updated = current.filter((t) => t.id !== id);
-    localStorage.setItem(STORAGE_KEYS.TRACKS, JSON.stringify(updated));
+    this._safeSetLocal(STORAGE_KEYS.TRACKS, updated);
     this.listeners.tracks.forEach((cb) => cb(updated));
     return true;
   }
@@ -1328,22 +1473,17 @@ class FirebaseDataService {
   }
 
   getLocalApplications() {
-    try {
-      const data = localStorage.getItem(STORAGE_KEYS.APPLICATIONS);
-      return data ? JSON.parse(data) : INITIAL_APPLICATIONS;
-    } catch {
-      return INITIAL_APPLICATIONS;
-    }
+    return this._safeGetLocal(STORAGE_KEYS.APPLICATIONS, INITIAL_APPLICATIONS);
   }
 
   async submitApplication(appData) {
-    const newApp = {
+    const newApp = this._cleanDoc({
       ...appData,
       id: 'app-' + Date.now(),
       status: appData.status || 'pending',
       createdAt: appData.createdAt || new Date().toISOString(),
       _order: -Date.now()
-    };
+    });
 
     if (this.isFirebaseReady && this.db) {
       try {
@@ -1358,7 +1498,7 @@ class FirebaseDataService {
 
     const current = this.getLocalApplications();
     const updated = [newApp, ...current];
-    localStorage.setItem(STORAGE_KEYS.APPLICATIONS, JSON.stringify(updated));
+    this._safeSetLocal(STORAGE_KEYS.APPLICATIONS, updated);
     this.listeners.applications.forEach((cb) => cb(updated));
     return newApp;
   }
@@ -1373,7 +1513,7 @@ class FirebaseDataService {
     }
     const current = this.getLocalApplications();
     const updated = current.map((a) => (a.id === id ? { ...a, status } : a));
-    localStorage.setItem(STORAGE_KEYS.APPLICATIONS, JSON.stringify(updated));
+    this._safeSetLocal(STORAGE_KEYS.APPLICATIONS, updated);
     this.listeners.applications.forEach((cb) => cb(updated));
     return true;
   }
@@ -1388,7 +1528,7 @@ class FirebaseDataService {
     }
     const current = this.getLocalApplications();
     const updated = current.filter((a) => a.id !== id);
-    localStorage.setItem(STORAGE_KEYS.APPLICATIONS, JSON.stringify(updated));
+    this._safeSetLocal(STORAGE_KEYS.APPLICATIONS, updated);
     this.listeners.applications.forEach((cb) => cb(updated));
     return true;
   }
@@ -1462,11 +1602,11 @@ class FirebaseDataService {
   }
 
   async resetFactoryData() {
-    localStorage.setItem(STORAGE_KEYS.ARTICLES, JSON.stringify(INITIAL_ARTICLES));
-    localStorage.setItem(STORAGE_KEYS.TEAM, JSON.stringify(INITIAL_TEAM));
-    localStorage.setItem(STORAGE_KEYS.FRAMES, JSON.stringify(INITIAL_FRAMES));
-    localStorage.setItem(STORAGE_KEYS.TRACKS, JSON.stringify(INITIAL_TRACKS));
-    localStorage.setItem(STORAGE_KEYS.APPLICATIONS, JSON.stringify(INITIAL_APPLICATIONS));
+    this._safeSetLocal(STORAGE_KEYS.ARTICLES, INITIAL_ARTICLES);
+    this._safeSetLocal(STORAGE_KEYS.TEAM, INITIAL_TEAM);
+    this._safeSetLocal(STORAGE_KEYS.FRAMES, INITIAL_FRAMES);
+    this._safeSetLocal(STORAGE_KEYS.TRACKS, INITIAL_TRACKS);
+    this._safeSetLocal(STORAGE_KEYS.APPLICATIONS, INITIAL_APPLICATIONS);
 
     if (this.isFirebaseReady && this.db) {
       const resetCol = async (colName, defaults) => {
