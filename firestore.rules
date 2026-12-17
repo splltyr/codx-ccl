@@ -1,0 +1,48 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Only the CODX admin account (Firebase Auth) can change site content
+    function isAdmin() {
+      return request.auth != null
+        && request.auth.token.email == 'codxadmin@codx-fb513.web.app';
+    }
+
+    // Public website content: anyone can read, only admin can write
+    match /codx_articles/{id} {
+      allow read: if true;
+      allow write: if isAdmin();
+    }
+
+    match /codx_officers/{id} {
+      allow read: if true;
+      allow write: if isAdmin();
+    }
+
+    match /frames/{id} {
+      allow read: if true;
+      allow write: if isAdmin();
+    }
+
+    match /codx_committees/{id} {
+      allow read: if true;
+      allow write: if isAdmin();
+    }
+
+    // Membership applications: anyone can submit one, only admin can view or manage them
+    match /applications/{id} {
+      allow create: if request.resource.data.fullName is string
+        && request.resource.data.fullName.size() > 0
+        && request.resource.data.fullName.size() < 200
+        && request.resource.data.email is string
+        && request.resource.data.email.size() < 200
+        && request.resource.data.status == 'pending';
+      allow read, update, delete: if isAdmin();
+    }
+
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

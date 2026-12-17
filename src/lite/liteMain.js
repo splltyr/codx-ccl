@@ -21,6 +21,15 @@ function showToast(msg) {
   }, 3200);
 }
 
+// warn when a change could not be saved to the shared database
+window.addEventListener('codx:sync-error', (e) => {
+  showToast((e.detail && e.detail.message) || 'Could not sync to the database.');
+  if (toastTimer) clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => {
+    if (toastEl) toastEl.hidden = true;
+  }, 6000);
+});
+
 function escapeHtml(val) {
   return String(val == null ? '' : val)
     .replace(/&/g, '&amp;')

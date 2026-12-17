@@ -13,8 +13,15 @@ import {
 import { 
   getAuth, 
   signInWithEmailAndPassword, 
-  signOut 
+  signOut,
+  onAuthStateChanged,
+  setPersistence,
+  browserSessionPersistence
 } from 'firebase/auth';
+
+// Firestore security rules only allow this Firebase Auth account to write content.
+// The username CODXADMIN maps to it; the password is verified by Firebase, never in this bundle.
+const ADMIN_EMAIL = 'codxadmin@codx-fb513.web.app';
 
 const STORAGE_KEYS = {
   ARTICLES: 'codx_official_v2_articles',
@@ -722,6 +729,7 @@ class FirebaseDataService {
         }
         this.db = getFirestore(this.app);
         this.auth = getAuth(this.app);
+        setPersistence(this.auth, browserSessionPersistence).catch(() => {});
         this.isFirebaseReady = true;
       } catch (err) {
         console.warn('[CODX Firebase] Cloud initialization fallback:', err);
@@ -735,14 +743,7 @@ class FirebaseDataService {
       if (!storedArticles) {
         localStorage.setItem(STORAGE_KEYS.ARTICLES, JSON.stringify(INITIAL_ARTICLES));
       } else {
-        const parsed = JSON.parse(storedArticles);
-        const cleaned = parsed.map(a => {
-          if (a.imageUrl && a.imageUrl.includes('/assets/')) {
-            return { ...a, imageUrl: null };
-          }
-          return a;
-        });
-        localStorage.setItem(STORAGE_KEYS.ARTICLES, JSON.stringify(cleaned));
+        // keep stored articles as-is
       }
 
       const storedTeam = localStorage.getItem(STORAGE_KEYS.TEAM);
@@ -937,12 +938,41 @@ class FirebaseDataService {
     }
   }
 
+  // Shows a visible warning when a change could not be saved to the shared database
+  _reportSyncError(label, err) {
+    console.warn(`[CODX sync] ${label} failed:`, err);
+    if (String(label).startsWith('Submit')) return;
+    const denied = err && (err.code === 'permission-denied' || err.code === 'unauthenticated');
+    const message = denied
+      ? 'Saved on this device only. Sign out, then sign in again as admin to sync to the database.'
+      : 'Saved on this device only. Could not reach the database, please try again.';
+    try {
+      window.dispatchEvent(new CustomEvent('codx:sync-error', { detail: { message } }));
+    } catch {
+      // ignore
+    }
+  }
+
+  // Pushes this browser's current data to the database when the database is still empty
+  async syncLocalToCloud() {
+    if (!this.isFirebaseReady || !this.db || !this.auth || !this.auth.currentUser) return;
+    await this._ensureSeeded('codx_articles', () => this.getLocalArticles());
+    await this._ensureSeeded('codx_officers', () => this.getLocalTeam());
+    await this._ensureSeeded('frames', () => this.getLocalFrames());
+    await this._ensureSeeded('codx_committees', () => this.getLocalTracks());
+  }
+
   _subscribeCollection(listenerKey, colName, storageKey, localGetter, callback, allowEmptyCloud = false) {
     this.listeners[listenerKey].push(callback);
     callback(localGetter());
 
     let firestoreUnsub = null;
-    if (this.isFirebaseReady && this.db) {
+    const detach = () => {
+      if (typeof firestoreUnsub === 'function') firestoreUnsub();
+      firestoreUnsub = null;
+    };
+    const attach = () => {
+      if (!this.isFirebaseReady || !this.db) return;
       try {
         const colRef = collection(this.db, colName);
         firestoreUnsub = onSnapshot(
@@ -974,6 +1004,17 @@ class FirebaseDataService {
       } catch (e) {
         console.warn(`${colName} snapshot fallback:`, e);
       }
+    };
+
+    // Re-attach the live listener whenever the sign-in state changes (admin-only collections need it)
+    let authUnsub = null;
+    if (this.auth) {
+      authUnsub = onAuthStateChanged(this.auth, () => {
+        detach();
+        attach();
+      });
+    } else {
+      attach();
     }
 
     const handleStorage = (e) => {
@@ -984,7 +1025,8 @@ class FirebaseDataService {
     window.addEventListener('storage', handleStorage);
 
     return () => {
-      if (typeof firestoreUnsub === 'function') firestoreUnsub();
+      detach();
+      if (typeof authUnsub === 'function') authUnsub();
       this.listeners[listenerKey] = this.listeners[listenerKey].filter((cb) => cb !== callback);
       window.removeEventListener('storage', handleStorage);
     };
@@ -1029,7 +1071,7 @@ class FirebaseDataService {
         await this._ensureSeeded('frames', () => current);
         await setDoc(doc(this.db, 'frames', newFrame.id), newFrame);
       } catch (err) {
-        console.warn('Add frame Firestore fallback:', err);
+        this._reportSyncError('Add frame', err);
       }
     }
 
@@ -1046,7 +1088,7 @@ class FirebaseDataService {
         await this._ensureSeeded('frames', () => current);
         await deleteDoc(doc(this.db, 'frames', id));
       } catch (err) {
-        console.warn('Delete frame Firestore fallback:', err);
+        this._reportSyncError('Delete frame', err);
       }
     }
 
@@ -1101,7 +1143,7 @@ class FirebaseDataService {
           createdAt: serverTimestamp()
         });
       } catch (err) {
-        console.warn('Add article Firestore fallback:', err);
+        this._reportSyncError('Add article', err);
       }
     }
     const updated = [newArt, ...current];
@@ -1280,7 +1322,7 @@ class FirebaseDataService {
         const target = updated.find((a) => a.id === id) || this._cleanDoc(patch);
         await setDoc(doc(this.db, 'codx_articles', id), target, { merge: true });
       } catch (err) {
-        console.warn('Update article Firestore fallback:', err);
+        this._reportSyncError('Update article', err);
       }
     }
     this._safeSetLocal(STORAGE_KEYS.ARTICLES, updated);
@@ -1295,7 +1337,7 @@ class FirebaseDataService {
         await this._ensureSeeded('codx_articles', () => current);
         await deleteDoc(doc(this.db, 'codx_articles', id));
       } catch (err) {
-        console.warn('Delete article Firestore fallback:', err);
+        this._reportSyncError('Delete article', err);
       }
     }
     const updated = current.filter((a) => a.id !== id);
@@ -1340,7 +1382,7 @@ class FirebaseDataService {
         await this._ensureSeeded('codx_officers', () => current);
         await setDoc(doc(this.db, 'codx_officers', newMember.id), newMember);
       } catch (err) {
-        console.warn('Add team member Firestore fallback:', err);
+        this._reportSyncError('Add team member', err);
       }
     }
     const updated = [...current, newMember];
@@ -1366,7 +1408,7 @@ class FirebaseDataService {
         const target = updated.find((m) => m.id === id) || this._cleanDoc(patch);
         await setDoc(doc(this.db, 'codx_officers', id), target, { merge: true });
       } catch (err) {
-        console.warn('Update team member Firestore fallback:', err);
+        this._reportSyncError('Update team member', err);
       }
     }
     this._safeSetLocal(STORAGE_KEYS.TEAM, updated);
@@ -1381,7 +1423,7 @@ class FirebaseDataService {
         await this._ensureSeeded('codx_officers', () => current);
         await deleteDoc(doc(this.db, 'codx_officers', id));
       } catch (err) {
-        console.warn('Delete team member Firestore fallback:', err);
+        this._reportSyncError('Delete team member', err);
       }
     }
     const updated = current.filter((m) => m.id !== id);
@@ -1417,7 +1459,7 @@ class FirebaseDataService {
         await this._ensureSeeded('codx_committees', () => current);
         await setDoc(doc(this.db, 'codx_committees', newTrack.id), newTrack);
       } catch (err) {
-        console.warn('Add track Firestore fallback:', err);
+        this._reportSyncError('Add track', err);
       }
     }
     const updated = [...current, newTrack];
@@ -1435,7 +1477,7 @@ class FirebaseDataService {
         const target = updated.find((t) => t.id === id) || this._cleanDoc(data);
         await setDoc(doc(this.db, 'codx_committees', id), target, { merge: true });
       } catch (err) {
-        console.warn('Update track Firestore fallback:', err);
+        this._reportSyncError('Update track', err);
       }
     }
     this._safeSetLocal(STORAGE_KEYS.TRACKS, updated);
@@ -1450,7 +1492,7 @@ class FirebaseDataService {
         await this._ensureSeeded('codx_committees', () => current);
         await deleteDoc(doc(this.db, 'codx_committees', id));
       } catch (err) {
-        console.warn('Delete track Firestore fallback:', err);
+        this._reportSyncError('Delete track', err);
       }
     }
     const updated = current.filter((t) => t.id !== id);
@@ -1492,7 +1534,7 @@ class FirebaseDataService {
           createdAt: serverTimestamp()
         });
       } catch (err) {
-        console.warn('Submit application Firestore fallback:', err);
+        this._reportSyncError('Submit application', err);
       }
     }
 
@@ -1508,7 +1550,7 @@ class FirebaseDataService {
       try {
         await setDoc(doc(this.db, 'applications', id), { status }, { merge: true });
       } catch (err) {
-        console.warn('Update application status Firestore fallback:', err);
+        this._reportSyncError('Update application status', err);
       }
     }
     const current = this.getLocalApplications();
@@ -1523,7 +1565,7 @@ class FirebaseDataService {
       try {
         await deleteDoc(doc(this.db, 'applications', id));
       } catch (err) {
-        console.warn('Delete application Firestore fallback:', err);
+        this._reportSyncError('Delete application', err);
       }
     }
     const current = this.getLocalApplications();
@@ -1536,38 +1578,38 @@ class FirebaseDataService {
   // admin auth
   async loginAdmin(username, password) {
     const cleanUser = (username || '').trim();
+    const isAdminAlias = cleanUser.toUpperCase() === 'CODXADMIN';
+    const email = isAdminAlias ? ADMIN_EMAIL : cleanUser;
 
-    if (cleanUser.toUpperCase() === 'CODXADMIN' && password === 'CODXthebest') {
+    if (!email.includes('@') || !password) {
+      return { success: false, error: 'Invalid admin username or password.' };
+    }
+
+    if (!this.isFirebaseReady || !this.auth) {
+      return { success: false, error: 'Cannot reach the database. Check your connection and try again.' };
+    }
+
+    try {
+      const userCredential = await signInWithEmailAndPassword(this.auth, email, password);
       const adminUser = {
-        username: 'CODXADMIN',
-        email: 'CODXADMIN',
-        uid: 'codx-admin-officer',
-        provider: 'codx-admin'
+        username: isAdminAlias ? 'CODXADMIN' : userCredential.user.email,
+        email: userCredential.user.email,
+        uid: userCredential.user.uid,
+        provider: 'firebase'
       };
       sessionStorage.setItem(STORAGE_KEYS.ADMIN_SESSION, JSON.stringify(adminUser));
+      // Upload anything already saved on this browser so every device sees the same data
+      this.syncLocalToCloud().catch(() => {});
       return { success: true, user: adminUser };
-    }
-
-    if (cleanUser.includes('@') && this.isFirebaseReady && this.auth) {
-      try {
-        const userCredential = await signInWithEmailAndPassword(this.auth, cleanUser, password);
-        const adminUser = {
-          username: userCredential.user.email,
-          email: userCredential.user.email,
-          uid: userCredential.user.uid,
-          provider: 'firebase'
-        };
-        sessionStorage.setItem(STORAGE_KEYS.ADMIN_SESSION, JSON.stringify(adminUser));
-        return { success: true, user: adminUser };
-      } catch {
-        // Fall through to standard auth error below
+    } catch (err) {
+      if (err && err.code === 'auth/network-request-failed') {
+        return { success: false, error: 'Network error. Check your connection and try again.' };
       }
+      if (err && err.code === 'auth/too-many-requests') {
+        return { success: false, error: 'Too many attempts. Please wait a few minutes and try again.' };
+      }
+      return { success: false, error: 'Invalid admin username or password.' };
     }
-
-    return {
-      success: false,
-      error: 'Invalid admin username or password.'
-    };
   }
 
   logoutAdmin() {

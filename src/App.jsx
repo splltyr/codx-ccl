@@ -94,6 +94,17 @@ export default function App() {
     }, 3500);
   };
 
+  // warn when a change could not be saved to the shared database
+  useEffect(() => {
+    const handleSyncError = (e) => {
+      setToastMessage((e.detail && e.detail.message) || 'Could not sync to the database.');
+      setToastVisible(true);
+      setTimeout(() => setToastVisible(false), 6000);
+    };
+    window.addEventListener('codx:sync-error', handleSyncError);
+    return () => window.removeEventListener('codx:sync-error', handleSyncError);
+  }, []);
+
   const handleOpenJoinModal = () => {
     cyberAudio.playClick();
     const contactEl = document.getElementById('contact');
