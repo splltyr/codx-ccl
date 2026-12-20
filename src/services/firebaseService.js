@@ -15,7 +15,8 @@ import {
   setDoc,
   deleteDoc,
   doc,
-  serverTimestamp
+  serverTimestamp,
+  waitForPendingWrites
 } from 'firebase/firestore';
 import {
   getAuth,
@@ -45,11 +46,18 @@ const STORAGE_KEYS = {
   FRAMES: 'codx_cache_v3_frames',
   TRACKS: 'codx_cache_v3_committees',
   ACTIVE_EVENT: 'codx_cache_v3_active_event',
+  EVENTS_LIST: 'codx_cache_v3_events_list',
+  CHECKIN_OPTIONS: 'codx_cache_v3_checkin_options',
   APPLICATIONS: 'codx_cache_v3_applications',
   CHECKIN_WAL: 'codx_checkin_wal_v1',
   SHEETS_CFG: 'codx_sheets_mirror_v1',
   CONFIG: 'codx_firebase_config_v2',
   ADMIN_SESSION: 'codx_official_v1_admin_session'
+};
+
+const DEFAULT_CHECKIN_OPTIONS = {
+  courses: ['BSCS-SE', 'BSIT-CST', 'BSIT-AGD', 'BSIT-WMA', 'BSIT-CS'],
+  blocks: ['CS21', 'CS22', 'IT21', 'IT22', 'IT31', 'IT32']
 };
 
 const DEFAULT_ACTIVE_EVENT = {
@@ -167,6 +175,7 @@ class FirebaseDataService {
         }
         try {
           this.db = initializeFirestore(this.app, {
+            experimentalAutoDetectLongPolling: true,
             localCache: persistentLocalCache({
               tabManager: persistentMultipleTabManager()
             })
@@ -1403,6 +1412,316 @@ class FirebaseDataService {
     return next;
   }
 
+  // --- MULTI-EVENT METADATA MANAGER (events/{eventId}) ---
+  sanitizeEventSlug(rawSlug, fallbackTitle = '') {
+    const src = String(rawSlug || fallbackTitle || DEFAULT_ACTIVE_EVENT.id)
+      .trim()
+      .toLowerCase()
+      .replace(/[^a-z0-9_-]+/g, '-')
+      .replace(/^-+|-+$/g, '')
+      .slice(0, 64);
+    return src || 'event-' + Date.now();
+  }
+
+  getLocalEventsList() {
+    const cached = this._readVersionedCache(STORAGE_KEYS.EVENTS_LIST);
+    return cached && Array.isArray(cached.items) ? cached.items : [];
+  }
+
+  async fetchEventsAndActiveBannerFromServer() {
+    if (!this.isFirebaseReady || !this.db || !this.auth?.currentUser) {
+      return { events: this.getLocalEventsList(), activeEvent: this.getLocalActiveEvent(), fromCache: true };
+    }
+
+    let liveBanner = this.getLocalActiveEvent();
+    let bannerSnapExists = false;
+    try {
+      const evSnap = await withTimeout(
+        getDocFromServer(doc(this.db, 'site_config', 'active_event')),
+        NETWORK_TIMEOUT_MS,
+        'Loading active banner'
+      );
+      if (evSnap.exists()) {
+        bannerSnapExists = true;
+        const d = evSnap.data() || {};
+        liveBanner = {
+          ...DEFAULT_ACTIVE_EVENT,
+          ...d,
+          updatedAt: normalizeTimestamp(d.updatedAt)
+        };
+        this._writeVersionedCache(STORAGE_KEYS.ACTIVE_EVENT, { activeEvent: liveBanner });
+        this.listeners.activeEvent.forEach((cb) => cb(liveBanner));
+      }
+    } catch (err) {
+      // If offline or error, try default cached banner
+      if (err && err.code !== 'unavailable') {
+        console.warn('Active banner server read issue:', err);
+      }
+    }
+
+    let events = [];
+    try {
+      const snap = await withTimeout(
+        getDocsFromServer(collection(this.db, 'events')),
+        NETWORK_TIMEOUT_MS,
+        'Loading events list'
+      );
+      events = snap.docs.map((d) => {
+        const data = d.data() || {};
+        return {
+          ...data,
+          id: d.id,
+          status: data.status === 'archived' ? 'archived' : 'active',
+          createdAt: normalizeTimestamp(data.createdAt),
+          updatedAt: normalizeTimestamp(data.updatedAt)
+        };
+      });
+
+      // Legacy migration: if an active_event doc exists (or cached legacy slug exists) and has no events/{eventId} doc yet,
+      // create it cleanly so past check-ins under that slug are never orphaned.
+      const candidateSlug = bannerSnapExists ? liveBanner.id : '';
+      if (candidateSlug && !events.some((ev) => ev.id === candidateSlug)) {
+        const migrated = {
+          id: candidateSlug,
+          title: liveBanner.title || 'CODX Campus Event',
+          dateLabel: liveBanner.dateLabel || '',
+          venue: liveBanner.venue || '',
+          status: 'active',
+          createdAt: new Date().toISOString(),
+          updatedAt: new Date().toISOString()
+        };
+        try {
+          await setDoc(
+            doc(this.db, 'events', candidateSlug),
+            { ...migrated, createdAt: serverTimestamp(), updatedAt: serverTimestamp() },
+            { merge: true }
+          );
+          events.unshift(migrated);
+        } catch {
+          events.unshift(migrated);
+        }
+      }
+
+      events.sort((a, b) => String(b.updatedAt || b.createdAt || '').localeCompare(String(a.updatedAt || a.createdAt || '')));
+      this._writeVersionedCache(STORAGE_KEYS.EVENTS_LIST, { items: events });
+      return { events, activeEvent: liveBanner, fromCache: false };
+    } catch (err) {
+      return {
+        events: this.getLocalEventsList(),
+        activeEvent: liveBanner,
+        fromCache: true,
+        error: err
+      };
+    }
+  }
+
+  async saveEventMetadata(eventData, originalId = '') {
+    if (!this.isFirebaseReady || !this.db || !this.auth?.currentUser) {
+      throw new Error('Admin authentication required.');
+    }
+    const cleanId = this.sanitizeEventSlug(eventData.id, eventData.title);
+    const cleanTitle = String(eventData.title || '').trim().slice(0, 120);
+    if (!cleanTitle) {
+      throw new Error('Event title is required.');
+    }
+
+    const existingList = this.getLocalEventsList();
+    const prev = existingList.find((x) => x.id === cleanId) || existingList.find((x) => x.id === originalId);
+    const status = eventData.status === 'archived' ? 'archived' : 'active';
+    const nowIso = new Date().toISOString();
+
+    const payload = this._cleanDoc({
+      id: cleanId,
+      title: cleanTitle,
+      dateLabel: String(eventData.dateLabel || '').trim().slice(0, 80),
+      venue: String(eventData.venue || '').trim().slice(0, 120),
+      status
+    });
+
+    await setDoc(
+      doc(this.db, 'events', cleanId),
+      {
+        ...payload,
+        createdAt: prev?.createdAt ? prev.createdAt : serverTimestamp(),
+        updatedAt: serverTimestamp()
+      },
+      { merge: true }
+    );
+
+    // Keep live banner synchronized if this event is currently live
+    const curBanner = this.getLocalActiveEvent();
+    if (curBanner?.active && (curBanner.id === cleanId || (originalId && curBanner.id === originalId))) {
+      await this.saveActiveEvent({
+        ...payload,
+        active: status !== 'archived'
+      });
+    }
+
+    const updatedItem = {
+      ...payload,
+      createdAt: prev?.createdAt || nowIso,
+      updatedAt: nowIso
+    };
+    const nextList = [updatedItem, ...existingList.filter((x) => x.id !== cleanId)];
+    this._writeVersionedCache(STORAGE_KEYS.EVENTS_LIST, { items: nextList });
+    return { item: updatedItem, list: nextList };
+  }
+
+  async setBannerLiveEvent(eventObj, makeLive) {
+    if (!eventObj || !eventObj.id) {
+      throw new Error('Select a valid event first.');
+    }
+    const saved = await this.saveActiveEvent({
+      id: eventObj.id,
+      title: eventObj.title || 'CODX Campus Event',
+      dateLabel: eventObj.dateLabel || '',
+      venue: eventObj.venue || '',
+      active: Boolean(makeLive)
+    });
+    return saved;
+  }
+
+  async setEventArchiveStatus(eventObj, nextStatus) {
+    if (!this.isFirebaseReady || !this.db || !this.auth?.currentUser || !eventObj?.id) {
+      throw new Error('Admin authentication required.');
+    }
+    const status = nextStatus === 'archived' ? 'archived' : 'active';
+    await setDoc(
+      doc(this.db, 'events', eventObj.id),
+      { status, updatedAt: serverTimestamp() },
+      { merge: true }
+    );
+
+    const curBanner = this.getLocalActiveEvent();
+    if (status === 'archived' && curBanner?.id === eventObj.id && curBanner?.active) {
+      await this.saveActiveEvent({
+        ...curBanner,
+        active: false
+      });
+    }
+
+    const nextList = this.getLocalEventsList().map((ev) =>
+      ev.id === eventObj.id ? { ...ev, status, updatedAt: new Date().toISOString() } : ev
+    );
+    this._writeVersionedCache(STORAGE_KEYS.EVENTS_LIST, { items: nextList });
+    return nextList;
+  }
+
+  async deleteEventMetadata(eventId) {
+    if (!this.isFirebaseReady || !this.db || !this.auth?.currentUser || !eventId) {
+      throw new Error('Admin authentication required.');
+    }
+    const curBanner = this.getLocalActiveEvent();
+    if (curBanner?.id === eventId && curBanner?.active) {
+      await this.saveActiveEvent({
+        ...curBanner,
+        active: false
+      });
+    }
+    await deleteDoc(doc(this.db, 'events', eventId));
+    const nextList = this.getLocalEventsList().filter((ev) => ev.id !== eventId);
+    this._writeVersionedCache(STORAGE_KEYS.EVENTS_LIST, { items: nextList });
+    return nextList;
+  }
+
+  // --- CHECK-IN OPTIONS (Courses & Blocks in site_config/checkin_options) ---
+  getLocalCheckInOptions() {
+    const cached = this._readVersionedCache(STORAGE_KEYS.CHECKIN_OPTIONS);
+    if (cached && Array.isArray(cached.courses) && Array.isArray(cached.blocks)) {
+      return {
+        courses: cached.courses,
+        blocks: cached.blocks
+      };
+    }
+    return {
+      courses: [...DEFAULT_CHECKIN_OPTIONS.courses],
+      blocks: [...DEFAULT_CHECKIN_OPTIONS.blocks]
+    };
+  }
+
+  async fetchCheckInOptions() {
+    const fallback = this.getLocalCheckInOptions();
+    if (!this.isFirebaseReady || !this.db || !this.auth?.currentUser) return fallback;
+    try {
+      const snap = await withTimeout(
+        getDocFromServer(doc(this.db, 'site_config', 'checkin_options')),
+        NETWORK_TIMEOUT_MS,
+        'Loading courses and blocks'
+      );
+      if (snap.exists()) {
+        const d = snap.data() || {};
+        const clean = {
+          courses: Array.isArray(d.courses) && d.courses.length > 0 ? d.courses : fallback.courses,
+          blocks: Array.isArray(d.blocks) && d.blocks.length > 0 ? d.blocks : fallback.blocks
+        };
+        this._writeVersionedCache(STORAGE_KEYS.CHECKIN_OPTIONS, clean);
+        return clean;
+      }
+    } catch {
+      // ignore offline/network miss and use cached presets
+    }
+    return fallback;
+  }
+
+  async saveCheckInOptions({ courses, blocks }) {
+    const normalizeList = (arr) =>
+      Array.from(
+        new Set(
+          (arr || [])
+            .map((x) => String(x || '').trim().toUpperCase().replace(/\|+/g, ' ').slice(0, 32))
+            .filter(Boolean)
+        )
+      );
+
+    const clean = {
+      courses: normalizeList(courses),
+      blocks: normalizeList(blocks)
+    };
+    this._writeVersionedCache(STORAGE_KEYS.CHECKIN_OPTIONS, clean);
+
+    if (this.isFirebaseReady && this.db && this.auth?.currentUser) {
+      await setDoc(
+        doc(this.db, 'site_config', 'checkin_options'),
+        { ...clean, updatedAt: serverTimestamp() },
+        { merge: true }
+      );
+    }
+    return clean;
+  }
+
+  async fetchEventCheckInsFromServer(eventId) {
+    if (!this.isFirebaseReady || !this.db || !this.auth?.currentUser || !eventId) {
+      throw new Error('Admin authentication required.');
+    }
+    const safeEventId = String(eventId).trim().replace(/[^A-Za-z0-9_-]/g, '-');
+    if (!safeEventId) return { items: [], syncedAt: Date.now() };
+
+    const snap = await withTimeout(
+      getDocsFromServer(collection(this.db, 'events', safeEventId, 'checkins')),
+      NETWORK_TIMEOUT_MS,
+      'Syncing check-ins'
+    );
+    const items = snap.docs
+      .map((d) => {
+        const data = d.data() || {};
+        const ts =
+          normalizeTimestamp(data.checkedInAt) ||
+          normalizeTimestamp(data.scannedAt) ||
+          data.clientCheckedInAt ||
+          data.clientScannedAt ||
+          '';
+        return {
+          ...data,
+          id: d.id,
+          checkedInAt: ts,
+          scannedAt: ts,
+          hasPendingWrites: false
+        };
+      })
+      .sort((a, b) => String(b.checkedInAt || '').localeCompare(String(a.checkedInAt || '')));
+    return { items, syncedAt: Date.now() };
+  }
+
   // --- OFFLINE WRITE-AHEAD LOG (WAL) & EVENT CHECK-IN ---
   _readAllWal() {
     try {
@@ -1566,13 +1885,25 @@ class FirebaseDataService {
     return { sent: true, count: rows.length };
   }
 
-  async recordEventCheckIn(eventId, attendee, scannedBy = 'CODXADMIN') {
+  async recordEventCheckIn(eventId, attendee, scannedBy = 'CODXADMIN', options = {}) {
     if (!this.isFirebaseReady || !this.db) {
       throw new Error('Database not connected.');
     }
-    const safeEventId = String(eventId || DEFAULT_ACTIVE_EVENT.id)
-      .trim()
-      .replace(/[^A-Za-z0-9_-]/g, '-') || DEFAULT_ACTIVE_EVENT.id;
+    const safeEventId = String(eventId || '').trim().replace(/[^A-Za-z0-9_-]/g, '-');
+    if (!safeEventId) {
+      throw new Error('Select or create an event before recording check-ins.');
+    }
+
+    const source = options.source === 'manual' ? 'manual' : 'qr';
+    const knownExisting = Array.isArray(options.knownCheckIns)
+      ? options.knownCheckIns.find((x) => x.id === attendee.docId || x.studentId === attendee.studentId)
+      : null;
+    if (knownExisting) {
+      return {
+        status: 'already_checked_in',
+        attendee: knownExisting
+      };
+    }
 
     const docRef = doc(this.db, 'events', safeEventId, 'checkins', attendee.docId);
     const localWalExisting = this._readAllWal().find(
@@ -1601,6 +1932,7 @@ class FirebaseDataService {
           course: mergedAttendee.course || attendee.course,
           section: mergedAttendee.section || attendee.section,
           role: mergedAttendee.role || attendee.role,
+          source: mergedAttendee.source || source,
           checkedInAt: origTs || new Date().toISOString(),
           synced: true
         });
@@ -1628,10 +1960,11 @@ class FirebaseDataService {
     const nowIso = new Date().toISOString();
     const record = this._cleanDoc({
       studentId: attendee.studentId,
-      name: attendee.name,
-      course: attendee.course,
-      section: attendee.section,
+      name: String(attendee.name || '').trim(),
+      course: attendee.course || '',
+      section: attendee.section || '',
       role: attendee.role || 'Attendee / Non-Member',
+      source,
       eventId: safeEventId,
       rawQr: attendee.raw || '',
       scannedBy: scannedBy || 'CODXADMIN',
@@ -1646,45 +1979,38 @@ class FirebaseDataService {
       synced: false
     });
 
+    const isOffline = typeof navigator !== 'undefined' && !navigator.onLine;
     const writePromise = setDoc(docRef, {
       ...record,
       checkedInAt: serverTimestamp(),
       scannedAt: serverTimestamp()
     });
 
-    if (typeof navigator !== 'undefined' && !navigator.onLine) {
-      writePromise
-        .then(() => {
-          this._upsertWalEntry({ eventId: safeEventId, docId: attendee.docId, synced: true });
-        })
-        .catch(() => { });
-      return {
-        status: 'queued_offline',
-        attendee: { ...record, id: attendee.docId, checkedInAt: nowIso }
-      };
-    }
-
-    await writePromise;
-    this._upsertWalEntry({
-      eventId: safeEventId,
-      docId: attendee.docId,
-      synced: true
-    });
-
-    this.postToSheetsWebhook({
-      timestamp: nowIso,
-      studentId: record.studentId,
-      fullName: record.name,
-      course: record.course,
-      section: record.section,
-      role: record.role,
-      scannedBy: record.scannedBy,
-      eventId: safeEventId
-    });
+    const syncPromise = (async () => {
+      await writePromise;
+      await waitForPendingWrites(this.db);
+      this._upsertWalEntry({
+        eventId: safeEventId,
+        docId: attendee.docId,
+        synced: true
+      });
+      this.postToSheetsWebhook({
+        timestamp: nowIso,
+        studentId: record.studentId,
+        fullName: record.name || 'Walk-in',
+        course: record.course,
+        section: record.section,
+        role: record.role,
+        scannedBy: record.scannedBy,
+        eventId: safeEventId
+      });
+      return true;
+    })();
 
     return {
-      status: 'checked_in',
-      attendee: { ...record, id: attendee.docId, checkedInAt: nowIso }
+      status: isOffline ? 'queued_offline' : 'saving_local',
+      attendee: { ...record, id: attendee.docId, checkedInAt: nowIso },
+      syncPromise
     };
   }
 
@@ -1699,10 +2025,11 @@ class FirebaseDataService {
         if (!existing.exists()) {
           await setDoc(docRef, {
             studentId: item.studentId,
-            name: item.name,
-            course: item.course,
-            section: item.section,
+            name: String(item.name || '').trim(),
+            course: item.course || '',
+            section: item.section || '',
             role: item.role || 'Attendee / Non-Member',
+            source: item.source || 'qr',
             eventId: item.eventId,
             rawQr: item.rawQr || '',
             scannedBy: item.scannedBy || 'CODXADMIN',
@@ -1711,6 +2038,7 @@ class FirebaseDataService {
             scannedAt: serverTimestamp()
           });
         }
+        await waitForPendingWrites(this.db);
         this._upsertWalEntry({ eventId: item.eventId, docId: item.docId, synced: true });
         syncedCount += 1;
       } catch { }
@@ -1733,12 +2061,6 @@ class FirebaseDataService {
       colRef,
       { includeMetadataChanges: true },
       (snap) => {
-        if (onMeta) {
-          onMeta({
-            fromCache: snap.metadata.fromCache,
-            hasPendingWrites: snap.metadata.hasPendingWrites
-          });
-        }
         const items = snap.docs
           .map((d) => {
             const data = d.data() || {};
@@ -1757,6 +2079,15 @@ class FirebaseDataService {
             };
           })
           .sort((a, b) => String(b.checkedInAt || '').localeCompare(String(a.checkedInAt || '')));
+
+        if (onMeta) {
+          onMeta({
+            fromCache: snap.metadata.fromCache,
+            hasPendingWrites: snap.metadata.hasPendingWrites,
+            pendingCount: items.filter((row) => row.hasPendingWrites).length,
+            syncedAt: !snap.metadata.fromCache ? Date.now() : null
+          });
+        }
         callback(items);
       },
       (err) => {

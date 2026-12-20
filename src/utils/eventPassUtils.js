@@ -138,15 +138,16 @@ export function exportCheckInsToCsv(checkIns, eventTitle = 'event') {
     const s = String(val == null ? '' : val);
     return `"${s.replace(/"/g, '""')}"`;
   };
-  const headers = ['Student ID', 'Full Name', 'Course', 'Section', 'Affiliation', 'Scanned By', 'Scanned At'];
+  const headers = ['Student ID', 'Full Name', 'Course', 'Section', 'Affiliation', 'Source', 'Scanned By', 'Checked In At'];
   const rows = (checkIns || []).map((row) => [
     esc(row.studentId),
-    esc(row.name),
+    esc(row.name || 'Walk-in'),
     esc(row.course),
     esc(row.section),
     esc(row.role || 'Attendee'),
+    esc(row.source || 'qr'),
     esc(row.scannedBy || 'CODXADMIN'),
-    esc(row.scannedAt || row.clientScannedAt || ''),
+    esc(row.checkedInAt || row.scannedAt || row.clientCheckedInAt || row.clientScannedAt || ''),
   ].join(','));
 
   const csv = [headers.map(esc).join(','), ...rows].join('\r\n');

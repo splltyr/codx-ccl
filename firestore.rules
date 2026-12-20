@@ -46,9 +46,19 @@ service cloud.firestore {
       allow read, write: if isAdmin();
     }
 
+    // Officer-only Courses & Blocks presets for fast manual check-in
+    match /site_config/checkin_options {
+      allow read, write: if isAdmin();
+    }
+
     // Optional single-read verification cache doc for verified member/officer badges
     match /metadata/valid_codes {
       allow read, write: if isAdmin();
+    }
+
+    // Multi-event metadata documents managed by authenticated officers in /admin
+    match /events/{eventId} {
+      allow read, create, update, delete: if isAdmin();
     }
 
     // Event check-ins: officer-only read, create, and update (preserving original checkedInAt).

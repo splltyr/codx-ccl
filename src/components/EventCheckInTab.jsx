@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef, useMemo } from 'react';
+import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react';
 import {
   QrCode,
   Camera,
@@ -15,39 +15,105 @@ import {
   WifiOff,
   RefreshCw,
   FileSpreadsheet,
-  ShieldAlert
+  ShieldAlert,
+  Plus,
+  Edit3,
+  Trash2,
+  Archive,
+  RotateCcw,
+  Calendar,
+  SlidersHorizontal,
+  UserPlus,
+  Check,
+  X,
+  Loader2,
+  AlertCircle
 } from 'lucide-react';
 import { Html5Qrcode } from 'html5-qrcode';
 import { firebaseData } from '../services/firebaseService';
 import { cyberAudio } from '../utils/audioSynth';
-import { parseEventPassQr, exportCheckInsToCsv } from '../utils/eventPassUtils';
+import ModalPortal from './ModalPortal';
+import {
+  parseEventPassQr,
+  exportCheckInsToCsv,
+  normalizeStudentId,
+  sanitizeQrField,
+  sanitizeFirestoreId
+} from '../utils/eventPassUtils';
 
 export default function EventCheckInTab({ session, onShowToast }) {
-  const [activeEvent, setActiveEvent] = useState(() => firebaseData.getLocalActiveEvent());
-  const [eventForm, setEventForm] = useState(() => firebaseData.getLocalActiveEvent());
-  const [isSavingEvent, setIsSavingEvent] = useState(false);
+  // Multi-event manager & public banner state
+  const [eventsList, setEventsList] = useState(() => firebaseData.getLocalEventsList());
+  const [activeEventBanner, setActiveEventBanner] = useState(() => firebaseData.getLocalActiveEvent());
+  const [selectedEventId, setSelectedEventId] = useState(() => firebaseData.getLocalActiveEvent()?.id || '');
+  const [eventsFilter, setEventsFilter] = useState('active'); // 'active' | 'archived'
+  const [isLoadingEvents, setIsLoadingEvents] = useState(true);
+  const [isMutatingEvent, setIsMutatingEvent] = useState(false);
 
-  // Camera Scanner state
+  // Create / Edit Event Modal state
+  const [eventModalState, setEventModalState] = useState({ open: false, mode: 'create', originalId: '' });
+  const [eventModalForm, setEventModalForm] = useState({
+    id: '',
+    title: '',
+    dateLabel: '',
+    venue: '',
+    status: 'active',
+    unlockIdEdit: false
+  });
+  const [idTouchedManually, setIdTouchedManually] = useState(false);
+  const [eventModalError, setEventModalError] = useState('');
+
+  // Delete Confirmation Modal state
+  const [deleteTargetEvent, setDeleteTargetEvent] = useState(null);
+
+  // Scanner & Check-In Entry Mode ('manual' default | 'raw')
+  const [entryMode, setEntryMode] = useState('manual');
   const [isCameraRunning, setIsCameraRunning] = useState(false);
   const [cameraError, setCameraError] = useState('');
   const [manualQr, setManualQr] = useState('');
-  const [scanResult, setScanResult] = useState(null); // { status: 'checked_in' | 'already_checked_in' | 'queued_offline' | 'error', message, attendee? }
+  const [scanResult, setScanResult] = useState(null);
 
-  // Live Attendance List + Pause toggle + Sort controls
+  // Manual Entry form state (Course & Block sticky across check-ins)
+  const [checkinOptions, setCheckinOptions] = useState(() => firebaseData.getLocalCheckInOptions());
+  const [manualStudentId, setManualStudentId] = useState('');
+  const [manualFullName, setManualFullName] = useState('');
+  const [manualCourse, setManualCourse] = useState(
+    () => firebaseData.getLocalCheckInOptions().courses[0] || '__OTHER__'
+  );
+  const [manualCustomCourse, setManualCustomCourse] = useState('');
+  const [manualBlock, setManualBlock] = useState(
+    () => firebaseData.getLocalCheckInOptions().blocks[0] || '__OTHER__'
+  );
+  const [manualCustomBlock, setManualCustomBlock] = useState('');
+  const [manualFormError, setManualFormError] = useState('');
+  const [isSubmittingManual, setIsSubmittingManual] = useState(false);
+
+  // Edit Courses & Blocks Modal
+  const [isOptionsModalOpen, setIsOptionsModalOpen] = useState(false);
+  const [draftCourses, setDraftCourses] = useState([]);
+  const [draftBlocks, setDraftBlocks] = useState([]);
+  const [newCourseInput, setNewCourseInput] = useState('');
+  const [newBlockInput, setNewBlockInput] = useState('');
+  const [optionsError, setOptionsError] = useState('');
+  const [isSavingOptions, setIsSavingOptions] = useState(false);
+
+  // Live Attendance List + Honest Metadata Sync + Pause + Sort
   const [isListPaused, setIsListPaused] = useState(false);
   const [checkIns, setCheckIns] = useState([]);
   const [courseFilter, setCourseFilter] = useState('ALL');
   const [searchQuery, setSearchQuery] = useState('');
-  const [sortBy, setSortBy] = useState('newest'); // 'newest' | 'oldest' | 'name-asc' | 'name-desc' | 'student-id'
+  const [sortBy, setSortBy] = useState('newest');
   const [isLoadingAttendance, setIsLoadingAttendance] = useState(true);
+  const [isManualSyncing, setIsManualSyncing] = useState(false);
+  const [syncError, setSyncError] = useState('');
+  const [lastServerSyncAt, setLastServerSyncAt] = useState(null);
 
-  // Offline persistence, Write-Ahead Log & Google Sheets Mirror
   const [isOnline, setIsOnline] = useState(
     () => (typeof navigator !== 'undefined' ? navigator.onLine : true)
   );
-  const [syncMeta, setSyncMeta] = useState({ fromCache: false, hasPendingWrites: false });
+  const [syncMeta, setSyncMeta] = useState({ fromCache: true, hasPendingWrites: false, pendingCount: 0 });
   const [walEntries, setWalEntries] = useState(() =>
-    firebaseData.getCheckInWal(firebaseData.getLocalActiveEvent().id)
+    firebaseData.getCheckInWal(firebaseData.getLocalActiveEvent()?.id || '')
   );
   const [sheetsConfig, setSheetsConfig] = useState(() => firebaseData.getSheetsMirrorConfig());
   const [showSheetsPanel, setShowSheetsPanel] = useState(false);
@@ -55,75 +121,197 @@ export default function EventCheckInTab({ session, onShowToast }) {
 
   const scannerInstanceRef = useRef(null);
   const lastScanRef = useRef({ raw: '', at: 0 });
+  const scanTokenRef = useRef(0);
   const validCodesCacheRef = useRef(null);
+  const checkInsRef = useRef([]);
+  const isPausedRef = useRef(isListPaused);
+  const selectedEventIdRef = useRef(selectedEventId);
   const scannerRegionId = 'codx-qr-reader-region';
 
-  const refreshWal = (eventId) => {
-    setWalEntries(firebaseData.getCheckInWal(eventId));
-  };
+  useEffect(() => {
+    checkInsRef.current = checkIns;
+  }, [checkIns]);
 
-  // Monitor browser online/offline status & auto-flush pending WAL entries when signal returns
+  useEffect(() => {
+    isPausedRef.current = isListPaused;
+  }, [isListPaused]);
+
+  useEffect(() => {
+    selectedEventIdRef.current = selectedEventId;
+  }, [selectedEventId]);
+
+  const refreshWal = useCallback((eventId) => {
+    setWalEntries(firebaseData.getCheckInWal(eventId || ''));
+  }, []);
+
+  const selectedEvent = useMemo(
+    () => eventsList.find((ev) => ev.id === selectedEventId) || null,
+    [eventsList, selectedEventId]
+  );
+
+  // Initial server load of events list, active banner, courses/blocks, Sheets config & valid_codes cache
+  const loadEventsFromServer = useCallback(async (keepExistingSelection = true) => {
+    setIsLoadingEvents(true);
+    try {
+      const res = await firebaseData.fetchEventsAndActiveBannerFromServer();
+      const loadedEvents = res.events || [];
+      setEventsList(loadedEvents);
+      if (res.activeEvent) setActiveEventBanner(res.activeEvent);
+
+      setSelectedEventId((prev) => {
+        if (keepExistingSelection && prev && loadedEvents.some((ev) => ev.id === prev)) {
+          return prev;
+        }
+        if (res.activeEvent?.active && loadedEvents.some((ev) => ev.id === res.activeEvent.id)) {
+          return res.activeEvent.id;
+        }
+        const firstActive = loadedEvents.find((ev) => ev.status !== 'archived');
+        return (firstActive || loadedEvents[0])?.id || '';
+      });
+
+      if (res.error) {
+        setSyncError(`${res.error.code || 'sync-error'}: ${res.error.message || 'Could not refresh event list.'}`);
+      }
+    } catch (err) {
+      setSyncError(`${err?.code || 'sync-error'}: ${err?.message || 'Failed to load events.'}`);
+    } finally {
+      setIsLoadingEvents(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!session) return undefined;
+    let cancelled = false;
+    Promise.resolve().then(() => {
+      if (!cancelled) loadEventsFromServer(false);
+    });
+    firebaseData.fetchCheckInOptions().then((opts) => {
+      if (cancelled) return;
+      setCheckinOptions(opts);
+      setManualCourse((prev) => (prev && (prev === '__OTHER__' || opts.courses.includes(prev)) ? prev : opts.courses[0] || '__OTHER__'));
+      setManualBlock((prev) => (prev && (prev === '__OTHER__' || opts.blocks.includes(prev)) ? prev : opts.blocks[0] || '__OTHER__'));
+    });
+    firebaseData.fetchSheetsMirrorConfig().then((cfg) => {
+      if (!cancelled) setSheetsConfig(cfg);
+    });
+    firebaseData.fetchValidCodesCache().then((codes) => {
+      if (!cancelled) validCodesCacheRef.current = codes;
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [session, loadEventsFromServer]);
+
+  // Manual & Wake-Up server refresh of check-ins (handles iOS/Android backgrounded tabs & Wi-Fi reconnect)
+  const triggerServerCheckInRefresh = useCallback(async (targetEventId = selectedEventIdRef.current, includeEvents = false) => {
+    if (!session || !targetEventId) return;
+    setIsManualSyncing(true);
+    setSyncError('');
+    try {
+      if (includeEvents) {
+        await loadEventsFromServer(true);
+      }
+      const res = await firebaseData.fetchEventCheckInsFromServer(targetEventId);
+      if (selectedEventIdRef.current === targetEventId) {
+        setCheckIns(res.items || []);
+        setLastServerSyncAt(res.syncedAt);
+        setSyncMeta((prev) => ({
+          ...prev,
+          fromCache: false,
+          hasPendingWrites: false,
+          pendingCount: 0
+        }));
+      }
+    } catch (err) {
+      setSyncError(`${err?.code || 'sync-error'}: ${err?.message || 'Server sync failed.'}`);
+    } finally {
+      setIsManualSyncing(false);
+    }
+  }, [session, loadEventsFromServer]);
+
   useEffect(() => {
     const handleOnline = async () => {
       setIsOnline(true);
-      const synced = await firebaseData.flushPendingWal(activeEvent?.id);
-      refreshWal(activeEvent?.id);
+      const synced = await firebaseData.flushPendingWal(selectedEventIdRef.current);
+      refreshWal(selectedEventIdRef.current);
+      if (!isPausedRef.current && selectedEventIdRef.current) {
+        await triggerServerCheckInRefresh(selectedEventIdRef.current, true);
+      }
       if (synced > 0 && onShowToast) {
         onShowToast(`Connection restored: synced ${synced} queued check-in(s).`);
       }
     };
     const handleOffline = () => setIsOnline(false);
 
+    const handleVisibility = () => {
+      if (
+        document.visibilityState === 'visible' &&
+        navigator.onLine &&
+        !isPausedRef.current &&
+        selectedEventIdRef.current
+      ) {
+        triggerServerCheckInRefresh(selectedEventIdRef.current, true);
+      }
+    };
+
     window.addEventListener('online', handleOnline);
     window.addEventListener('offline', handleOffline);
+    document.addEventListener('visibilitychange', handleVisibility);
     return () => {
       window.removeEventListener('online', handleOnline);
       window.removeEventListener('offline', handleOffline);
+      document.removeEventListener('visibilitychange', handleVisibility);
     };
-  }, [activeEvent?.id, onShowToast]);
+  }, [refreshWal, triggerServerCheckInRefresh, onShowToast]);
 
-  // Subscribe to single-doc event config & fetch officer Sheets settings + optional valid_codes cache (1 read)
+  // Real-time Attendance Listener strictly bound to saved selectedEventId
   useEffect(() => {
-    const unsub = firebaseData.subscribeActiveEvent((cfg) => {
-      setActiveEvent(cfg);
-      setEventForm(cfg);
-      refreshWal(cfg.id);
-    });
+    const walTimer = setTimeout(() => {
+      refreshWal(selectedEventId);
+      setScanResult(null);
+      setCourseFilter('ALL');
+    }, 0);
 
-    if (session) {
-      firebaseData.fetchSheetsMirrorConfig().then((cfg) => setSheetsConfig(cfg));
-      firebaseData.fetchValidCodesCache().then((codes) => {
-        validCodesCacheRef.current = codes;
-      });
+    if (!selectedEventId || !session || isListPaused) {
+      const resetTimer = setTimeout(() => {
+        if (!selectedEventId || !session) setCheckIns([]);
+        setIsLoadingAttendance(false);
+      }, 0);
+      return () => {
+        clearTimeout(walTimer);
+        clearTimeout(resetTimer);
+      };
     }
 
-    return () => {
-      if (typeof unsub === 'function') unsub();
-    };
-  }, [session]);
+    const loadStartTimer = setTimeout(() => {
+      setIsLoadingAttendance(true);
+      setSyncError('');
+    }, 0);
 
-  // Unified Live Attendance List subscription (can be paused with Pause Live List button during heavy rush)
-  useEffect(() => {
-    if (isListPaused || !activeEvent?.id || !session) {
-      return undefined;
-    }
     const unsub = firebaseData.subscribeEventCheckIns(
-      activeEvent.id,
+      selectedEventId,
       (rows) => {
         setCheckIns(rows || []);
         setIsLoadingAttendance(false);
       },
-      () => {
+      (err) => {
         setIsLoadingAttendance(false);
+        setSyncError(`${err?.code || 'listener-error'}: ${err?.message || 'Live listener disconnected.'}`);
       },
       (meta) => {
         setSyncMeta(meta);
+        if (meta?.syncedAt) {
+          setLastServerSyncAt(meta.syncedAt);
+        }
       }
     );
+
     return () => {
+      clearTimeout(walTimer);
+      clearTimeout(loadStartTimer);
       if (typeof unsub === 'function') unsub();
     };
-  }, [isListPaused, activeEvent?.id, session]);
+  }, [isListPaused, selectedEventId, session, refreshWal]);
 
   const stopCameraHardware = async () => {
     const instance = scannerInstanceRef.current;
@@ -135,7 +323,7 @@ export default function EventCheckInTab({ session, onShowToast }) {
         }
         await instance.clear();
       } catch {
-        // ignore stop/clear cleanup errors
+        // ignore cleanup errors
       }
     }
   };
@@ -158,13 +346,122 @@ export default function EventCheckInTab({ session, onShowToast }) {
     return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
   };
 
+  const formatSyncClock = (ms) => {
+    if (!ms) return 'Never';
+    const d = new Date(ms);
+    if (Number.isNaN(d.getTime())) return 'Never';
+    return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+  };
+
+  // Shared check-in pipeline used by Camera QR, Raw QR, and Quick Manual Entry
+  const executeCheckIn = async (attendee, source = 'qr') => {
+    if (!selectedEventId) {
+      setScanResult({
+        status: 'error',
+        badgeLabel: 'NO EVENT SELECTED',
+        message: 'Create or select an event above before checking in students.'
+      });
+      return false;
+    }
+
+    const token = scanTokenRef.current + 1;
+    scanTokenRef.current = token;
+    setSyncError('');
+
+    const validCodes = validCodesCacheRef.current;
+    let verifiedTag = null;
+    if (validCodes && Array.isArray(validCodes.ids)) {
+      verifiedTag = validCodes.ids.includes(attendee.studentId);
+    }
+
+    try {
+      const res = await firebaseData.recordEventCheckIn(
+        selectedEventId,
+        attendee,
+        session?.username || session?.email || 'CODXADMIN',
+        { source, knownCheckIns: checkInsRef.current }
+      );
+      refreshWal(selectedEventId);
+
+      if (res.status === 'already_checked_in') {
+        cyberAudio.playChime(523.25, 0.28);
+        setScanResult({
+          token,
+          status: 'already_checked_in',
+          badgeLabel: 'ALREADY CHECKED IN',
+          syncLabel: 'Original timestamp preserved',
+          cloudSynced: true,
+          message: 'Student is already checked in for this event.',
+          attendee: { ...attendee, ...res.attendee },
+          verifiedTag
+        });
+        return true;
+      }
+
+      cyberAudio.playChime(783.99, 0.3);
+      setScanResult({
+        token,
+        status: res.status === 'queued_offline' ? 'queued_offline' : 'checked_in',
+        badgeLabel: 'VALID',
+        syncLabel: res.status === 'queued_offline' ? 'Saved offline - waiting for signal' : 'Saved locally - syncing...',
+        cloudSynced: false,
+        message: source === 'manual' ? 'Manual check-in recorded!' : 'QR pass validated!',
+        attendee: res.attendee,
+        verifiedTag
+      });
+
+      if (res.syncPromise) {
+        res.syncPromise
+          .then(() => {
+            refreshWal(selectedEventId);
+            setLastServerSyncAt(Date.now());
+            setScanResult((prev) => {
+              if (!prev || prev.token !== token) return prev;
+              return {
+                ...prev,
+                status: 'checked_in',
+                cloudSynced: true,
+                syncLabel: 'Synced to Cloud'
+              };
+            });
+          })
+          .catch((err) => {
+            refreshWal(selectedEventId);
+            const errMsg = `${err?.code || 'write-error'}: ${err?.message || 'Cloud upload failed.'}`;
+            setSyncError(errMsg);
+            setScanResult((prev) => {
+              if (!prev || prev.token !== token) return prev;
+              return {
+                ...prev,
+                syncLabel: `Sync failed (${err?.code || 'offline'})`,
+                syncFailed: true
+              };
+            });
+          });
+      }
+      return true;
+    } catch (err) {
+      refreshWal(selectedEventId);
+      const errMsg = `${err?.code || 'write-error'}: ${err?.message || 'Could not save check-in.'}`;
+      setSyncError(errMsg);
+      cyberAudio.playChime(220, 0.18);
+      setScanResult({
+        token,
+        status: 'error',
+        badgeLabel: 'SYNC ERROR',
+        message: errMsg,
+        attendee
+      });
+      return false;
+    }
+  };
+
   const handleQrDecoded = async (decodedText) => {
     try {
       const now = Date.now();
       const raw = String(decodedText || '').trim();
       if (!raw) return;
 
-      // 1.5s cooldown against accidental rapid sweep spam
       if (lastScanRef.current.raw === raw && now - lastScanRef.current.at < 1500) {
         return;
       }
@@ -174,69 +471,29 @@ export default function EventCheckInTab({ session, onShowToast }) {
       if (!parsed.valid) {
         cyberAudio.playChime(220, 0.18);
         setScanResult({
+          token: scanTokenRef.current + 1,
           status: 'error',
           badgeLabel: 'INVALID QR',
-          message: parsed.error || 'Non-CODX or malformed QR code ignored safely.',
+          message: parsed.error || 'Non-CODX or malformed QR code ignored safely.'
         });
         return;
       }
 
-      const validCodes = validCodesCacheRef.current;
-      let verifiedTag = null;
-      if (validCodes && Array.isArray(validCodes.ids)) {
-        verifiedTag = validCodes.ids.includes(parsed.studentId);
-      }
-
-      const eventId = eventForm.id || activeEvent.id || 'codx-campus-event-2026';
-
-      const res = await firebaseData.recordEventCheckIn(
-        eventId,
-        parsed,
-        session?.username || session?.email || 'CODXADMIN'
-      );
-      refreshWal(eventId);
-
-      if (res.status === 'already_checked_in') {
-        cyberAudio.playChime(523.25, 0.28);
-        setScanResult({
-          status: 'already_checked_in',
-          badgeLabel: 'ALREADY CHECKED IN',
-          message: 'Original check-in timestamp preserved.',
-          attendee: { ...parsed, ...res.attendee },
-          verifiedTag,
-        });
-      } else if (res.status === 'queued_offline') {
-        cyberAudio.playChime(659.25, 0.3);
-        setScanResult({
-          status: 'queued_offline',
-          badgeLabel: 'VALID (QUEUED OFFLINE)',
-          message: 'Saved locally & will sync automatically when signal returns.',
-          attendee: res.attendee,
-          verifiedTag,
-        });
-      } else {
-        cyberAudio.playChime(783.99, 0.3);
-        setScanResult({
-          status: 'checked_in',
-          badgeLabel: 'VALID',
-          message: 'Checked In & Synced!',
-          attendee: res.attendee,
-          verifiedTag,
-        });
-      }
+      await executeCheckIn(parsed, 'qr');
     } catch (err) {
-      console.error('Check-in decode/write failed safely:', err);
-      refreshWal(eventForm.id || activeEvent?.id);
+      console.error('Check-in decode error:', err);
       cyberAudio.playChime(220, 0.18);
       setScanResult({
+        token: scanTokenRef.current + 1,
         status: 'error',
         badgeLabel: 'INVALID QR',
-        message: err?.message || 'Could not process QR code. Scanner remains active.',
+        message: err?.message || 'Could not read QR code. Scanner remains active.'
       });
     }
   };
 
   const startCamera = async () => {
+    if (!selectedEventId) return;
     setCameraError('');
     await stopCamera();
     try {
@@ -248,9 +505,7 @@ export default function EventCheckInTab({ session, onShowToast }) {
         (decodedText) => {
           handleQrDecoded(decodedText);
         },
-        () => {
-          // ignore per-frame miss noise
-        }
+        () => {}
       );
       setIsCameraRunning(true);
     } catch (err) {
@@ -258,63 +513,297 @@ export default function EventCheckInTab({ session, onShowToast }) {
       scannerInstanceRef.current = null;
       setIsCameraRunning(false);
       setCameraError(
-        'Camera unavailable or permission denied. Allow camera access or use the manual QR paste box below.'
+        'Camera unavailable or permission denied. Allow camera access or use Manual Entry below.'
       );
     }
   };
 
-  const handleSaveEventConfig = async (e) => {
+  // Manual Entry submit (Student ID normalized identically to QR; Course & Block stay sticky!)
+  const handleManualEntrySubmit = async (e) => {
     e.preventDefault();
-    if (isSavingEvent) return;
+    if (!selectedEventId || isSubmittingManual) return;
+    setManualFormError('');
+
+    const normId = normalizeStudentId(manualStudentId);
+    if (normId.length < 3) {
+      setManualFormError('Enter a valid Student ID (at least 3 letters/numbers).');
+      return;
+    }
+
+    const chosenCourse =
+      manualCourse === '__OTHER__'
+        ? sanitizeQrField(manualCustomCourse, 24).toUpperCase()
+        : sanitizeQrField(manualCourse, 24).toUpperCase();
+    const chosenBlock =
+      manualBlock === '__OTHER__'
+        ? sanitizeQrField(manualCustomBlock, 20).toUpperCase()
+        : sanitizeQrField(manualBlock, 20).toUpperCase();
+
+    if (!chosenCourse || !chosenBlock) {
+      setManualFormError('Select or type both Course and Block/Section.');
+      return;
+    }
+
+    const cleanName = sanitizeQrField(manualFullName, 80);
+    const attendee = {
+      docId: sanitizeFirestoreId(normId),
+      studentId: normId,
+      name: cleanName,
+      course: chosenCourse,
+      section: chosenBlock,
+      role: 'Attendee / Non-Member',
+      raw: ''
+    };
+
     cyberAudio.playClick();
-    setIsSavingEvent(true);
+    setIsSubmittingManual(true);
     try {
-      const saved = await firebaseData.saveActiveEvent(eventForm);
-      setActiveEvent(saved);
-      setEventForm(saved);
-      refreshWal(saved.id);
-      if (onShowToast) {
-        onShowToast(
-          saved.active
-            ? 'Event Pass banner is now LIVE on Main & Lite sites!'
-            : 'Event settings saved (banner hidden).'
-        );
+      const ok = await executeCheckIn(attendee, 'manual');
+      if (ok) {
+        setManualStudentId('');
+        setManualFullName('');
       }
     } finally {
-      setIsSavingEvent(false);
+      setIsSubmittingManual(false);
     }
   };
 
-  const handleQuickToggleBanner = async () => {
-    if (isSavingEvent) return;
-    cyberAudio.playClick();
-    setIsSavingEvent(true);
-    try {
-      const saved = await firebaseData.saveActiveEvent({
-        ...eventForm,
-        active: !activeEvent.active,
-      });
-      setActiveEvent(saved);
-      setEventForm(saved);
-      if (onShowToast) {
-        onShowToast(
-          saved.active
-            ? '"GET EVENT PASS" banner enabled on Main & Lite sites!'
-            : '"GET EVENT PASS" banner turned off.'
-        );
-      }
-    } finally {
-      setIsSavingEvent(false);
-    }
-  };
-
-  const handleManualSubmit = async (e) => {
+  const handleRawQrSubmit = async (e) => {
     e.preventDefault();
-    if (!manualQr.trim()) return;
+    if (!manualQr.trim() || !selectedEventId) return;
     await handleQrDecoded(manualQr);
     setManualQr('');
   };
 
+  // Event List CRUD handlers
+  const openNewEventModal = () => {
+    cyberAudio.playClick();
+    setIdTouchedManually(false);
+    setEventModalError('');
+    setEventModalForm({
+      id: '',
+      title: '',
+      dateLabel: '',
+      venue: '',
+      status: 'active',
+      unlockIdEdit: false
+    });
+    setEventModalState({ open: true, mode: 'create', originalId: '' });
+  };
+
+  const openEditEventModal = (ev) => {
+    cyberAudio.playClick();
+    setIdTouchedManually(true);
+    setEventModalError('');
+    setEventModalForm({
+      id: ev.id,
+      title: ev.title || '',
+      dateLabel: ev.dateLabel || '',
+      venue: ev.venue || '',
+      status: ev.status || 'active',
+      unlockIdEdit: false
+    });
+    setEventModalState({ open: true, mode: 'edit', originalId: ev.id });
+  };
+
+  const handleSaveEventModal = async (e) => {
+    e.preventDefault();
+    if (isMutatingEvent) return;
+    setEventModalError('');
+    const titleTrimmed = (eventModalForm.title || '').trim();
+    if (!titleTrimmed) {
+      setEventModalError('Event Title is required.');
+      return;
+    }
+
+    const finalId = firebaseData.sanitizeEventSlug(eventModalForm.id, titleTrimmed);
+    if (
+      eventModalState.mode === 'create' &&
+      eventsList.some((x) => x.id === finalId)
+    ) {
+      setEventModalError(`An event with Event ID "${finalId}" already exists. Choose a unique slug.`);
+      return;
+    }
+
+    cyberAudio.playClick();
+    setIsMutatingEvent(true);
+    try {
+      const { item, list } = await firebaseData.saveEventMetadata(
+        {
+          id: finalId,
+          title: titleTrimmed,
+          dateLabel: eventModalForm.dateLabel,
+          venue: eventModalForm.venue,
+          status: eventModalForm.status
+        },
+        eventModalState.originalId
+      );
+      setEventsList(list);
+      setSelectedEventId(item.id);
+      if (item.status === 'archived') {
+        setEventsFilter('archived');
+      } else {
+        setEventsFilter('active');
+      }
+      setEventModalState({ open: false, mode: 'create', originalId: '' });
+      if (onShowToast) {
+        onShowToast(
+          eventModalState.mode === 'create'
+            ? `Created event "${item.title}"!`
+            : `Updated event "${item.title}".`
+        );
+      }
+    } catch (err) {
+      setEventModalError(err?.message || 'Could not save event.');
+    } finally {
+      setIsMutatingEvent(false);
+    }
+  };
+
+  const handleToggleBannerLive = async (ev) => {
+    if (isMutatingEvent || !ev) return;
+    const isCurrentlyLive = Boolean(activeEventBanner?.active && activeEventBanner?.id === ev.id);
+    cyberAudio.playClick();
+    setIsMutatingEvent(true);
+    try {
+      const updatedBanner = await firebaseData.setBannerLiveEvent(ev, !isCurrentlyLive);
+      setActiveEventBanner(updatedBanner);
+      if (onShowToast) {
+        onShowToast(
+          !isCurrentlyLive
+            ? `"${ev.title}" is now LIVE on the public GET EVENT PASS banner!`
+            : 'Public Event Pass banner turned OFF.'
+        );
+      }
+    } catch (err) {
+      setSyncError(`${err?.code || 'banner-error'}: ${err?.message || 'Could not update public banner.'}`);
+    } finally {
+      setIsMutatingEvent(false);
+    }
+  };
+
+  const handleToggleArchive = async (ev) => {
+    if (isMutatingEvent || !ev) return;
+    const nextStatus = ev.status === 'archived' ? 'active' : 'archived';
+    cyberAudio.playClick();
+    setIsMutatingEvent(true);
+    try {
+      const updatedList = await firebaseData.setEventArchiveStatus(ev, nextStatus);
+      setEventsList(updatedList);
+      if (nextStatus === 'archived' && activeEventBanner?.id === ev.id && activeEventBanner?.active) {
+        setActiveEventBanner((prev) => ({ ...prev, active: false }));
+      }
+      if (onShowToast) {
+        onShowToast(
+          nextStatus === 'archived'
+            ? `Archived "${ev.title}" (public banner turned OFF if it was live).`
+            : `Restored "${ev.title}" to Active events.`
+        );
+      }
+    } catch (err) {
+      setSyncError(`${err?.code || 'archive-error'}: ${err?.message || 'Could not update event status.'}`);
+    } finally {
+      setIsMutatingEvent(false);
+    }
+  };
+
+  const handleConfirmDeleteEvent = async () => {
+    if (isMutatingEvent || !deleteTargetEvent) return;
+    const target = deleteTargetEvent;
+    cyberAudio.playClick();
+    setIsMutatingEvent(true);
+    try {
+      const nextList = await firebaseData.deleteEventMetadata(target.id);
+      setEventsList(nextList);
+      if (activeEventBanner?.id === target.id && activeEventBanner?.active) {
+        setActiveEventBanner((prev) => ({ ...prev, active: false }));
+      }
+      if (selectedEventId === target.id) {
+        const nextEv = nextList.find((x) => x.status !== 'archived') || nextList[0] || null;
+        setSelectedEventId(nextEv ? nextEv.id : '');
+        if (!nextEv) stopCamera();
+      }
+      setDeleteTargetEvent(null);
+      if (onShowToast) {
+        onShowToast(`Removed "${target.title}" from the dashboard events list.`);
+      }
+    } catch (err) {
+      setSyncError(`${err?.code || 'delete-error'}: ${err?.message || 'Could not delete event.'}`);
+    } finally {
+      setIsMutatingEvent(false);
+    }
+  };
+
+  // Courses & Blocks Options Modal handlers
+  const openOptionsModal = () => {
+    cyberAudio.playClick();
+    setDraftCourses([...checkinOptions.courses]);
+    setDraftBlocks([...checkinOptions.blocks]);
+    setNewCourseInput('');
+    setNewBlockInput('');
+    setOptionsError('');
+    setIsOptionsModalOpen(true);
+  };
+
+  const handleAddDraftOption = (type) => {
+    setOptionsError('');
+    if (type === 'course') {
+      const val = sanitizeQrField(newCourseInput, 32).toUpperCase();
+      if (!val) {
+        setOptionsError('Enter a course code first (e.g., BSCS-SE).');
+        return;
+      }
+      if (draftCourses.includes(val)) {
+        setOptionsError(`"${val}" is already in Courses.`);
+        return;
+      }
+      setDraftCourses((prev) => [...prev, val]);
+      setNewCourseInput('');
+    } else {
+      const val = sanitizeQrField(newBlockInput, 24).toUpperCase();
+      if (!val) {
+        setOptionsError('Enter a block/section code first (e.g., CS21).');
+        return;
+      }
+      if (draftBlocks.includes(val)) {
+        setOptionsError(`"${val}" is already in Blocks.`);
+        return;
+      }
+      setDraftBlocks((prev) => [...prev, val]);
+      setNewBlockInput('');
+    }
+  };
+
+  const handleSaveOptions = async () => {
+    if (isSavingOptions) return;
+    if (draftCourses.length === 0 || draftBlocks.length === 0) {
+      setOptionsError('Keep at least 1 Course and 1 Block.');
+      return;
+    }
+    cyberAudio.playClick();
+    setIsSavingOptions(true);
+    try {
+      const saved = await firebaseData.saveCheckInOptions({
+        courses: draftCourses,
+        blocks: draftBlocks
+      });
+      setCheckinOptions(saved);
+      if (manualCourse !== '__OTHER__' && !saved.courses.includes(manualCourse)) {
+        setManualCourse(saved.courses[0] || '__OTHER__');
+      }
+      if (manualBlock !== '__OTHER__' && !saved.blocks.includes(manualBlock)) {
+        setManualBlock(saved.blocks[0] || '__OTHER__');
+      }
+      setIsOptionsModalOpen(false);
+      if (onShowToast) onShowToast('Saved Courses & Blocks presets to Firestore!');
+    } catch (err) {
+      setOptionsError(err?.message || 'Could not save presets.');
+    } finally {
+      setIsSavingOptions(false);
+    }
+  };
+
+  // Sheets handlers
   const handleSaveSheetsConfig = async (e) => {
     e.preventDefault();
     cyberAudio.playClick();
@@ -332,7 +821,7 @@ export default function EventCheckInTab({ session, onShowToast }) {
     cyberAudio.playClick();
     setIsPushingSheets(true);
     try {
-      const res = await firebaseData.pushAllCheckInsToSheet(rowsToPush, activeEvent?.id);
+      const res = await firebaseData.pushAllCheckInsToSheet(rowsToPush, selectedEventId);
       if (onShowToast) {
         onShowToast(`Pushed ${res.count} check-in(s) to Google Sheets mirror!`);
       }
@@ -345,10 +834,24 @@ export default function EventCheckInTab({ session, onShowToast }) {
     }
   };
 
-  const courses = useMemo(() => {
-    const set = new Set(checkIns.map((c) => String(c.course || '').toUpperCase()).filter(Boolean));
+  // Computed lists & honest sync state
+  const activeEvents = useMemo(
+    () => eventsList.filter((ev) => ev.status !== 'archived'),
+    [eventsList]
+  );
+  const archivedEvents = useMemo(
+    () => eventsList.filter((ev) => ev.status === 'archived'),
+    [eventsList]
+  );
+  const visibleEvents = eventsFilter === 'archived' ? archivedEvents : activeEvents;
+
+  const coursesFilterOptions = useMemo(() => {
+    const set = new Set([
+      ...(checkinOptions.courses || []).map((c) => String(c || '').toUpperCase()),
+      ...checkIns.map((c) => String(c.course || '').toUpperCase())
+    ].filter(Boolean));
     return ['ALL', ...Array.from(set).sort()];
-  }, [checkIns]);
+  }, [checkinOptions.courses, checkIns]);
 
   const displayedCheckIns = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -358,7 +861,7 @@ export default function EventCheckInTab({ session, onShowToast }) {
       }
       if (!q) return true;
       return (
-        String(row.name || '').toLowerCase().includes(q) ||
+        String(row.name || 'Walk-in').toLowerCase().includes(q) ||
         String(row.studentId || '').toLowerCase().includes(q) ||
         String(row.course || '').toLowerCase().includes(q) ||
         String(row.section || '').toLowerCase().includes(q)
@@ -371,15 +874,14 @@ export default function EventCheckInTab({ session, onShowToast }) {
         return String(a.checkedInAt || '').localeCompare(String(b.checkedInAt || ''));
       }
       if (sortBy === 'name-asc') {
-        return String(a.name || '').localeCompare(String(b.name || ''));
+        return String(a.name || 'Walk-in').localeCompare(String(b.name || 'Walk-in'));
       }
       if (sortBy === 'name-desc') {
-        return String(b.name || '').localeCompare(String(a.name || ''));
+        return String(b.name || 'Walk-in').localeCompare(String(a.name || 'Walk-in'));
       }
       if (sortBy === 'student-id') {
         return String(a.studentId || '').localeCompare(String(b.studentId || ''));
       }
-      // Default: 'newest'
       return String(b.checkedInAt || '').localeCompare(String(a.checkedInAt || ''));
     });
 
@@ -391,26 +893,48 @@ export default function EventCheckInTab({ session, onShowToast }) {
     [walEntries]
   );
 
+  const pendingWritesTotal = Math.max(syncMeta.pendingCount || 0, pendingWalCount);
+
+  const syncBadge = useMemo(() => {
+    if (syncError) {
+      return { tone: 'error', label: 'SYNC ERROR' };
+    }
+    if (!isOnline) {
+      return { tone: 'warn', label: pendingWritesTotal > 0 ? `OFFLINE - PENDING UPLOAD (${pendingWritesTotal})` : 'OFFLINE (CACHE)' };
+    }
+    if (isListPaused) {
+      return { tone: 'warn', label: 'PAUSED' };
+    }
+    if (pendingWritesTotal > 0 || syncMeta.hasPendingWrites) {
+      return { tone: 'warn', label: `PENDING UPLOAD (${pendingWritesTotal || 1})` };
+    }
+    if (syncMeta.fromCache) {
+      return { tone: 'warn', label: 'CACHED / CONNECTING...' };
+    }
+    return { tone: 'live', label: 'LIVE (SERVER)' };
+  }, [syncError, isOnline, isListPaused, pendingWritesTotal, syncMeta]);
+
   return (
     <div className="space-y-5">
-      {/* Online / Offline & Device Write-Ahead Log Safety Strip */}
+      {/* Honest Sync Diagnostics & Device Write-Ahead Log Strip */}
       <div className="p-3.5 rounded-2xl bg-white/[0.03] border border-white/10 flex flex-col md:flex-row md:items-center justify-between gap-3 text-[11px] font-mono">
         <div className="flex flex-wrap items-center gap-2.5">
           <span
             className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full font-bold border ${
-              isOnline && !syncMeta.hasPendingWrites && pendingWalCount === 0
+              syncBadge.tone === 'live'
                 ? 'bg-emerald-500/15 border-emerald-400/40 text-emerald-300'
-                : 'bg-amber-500/15 border-amber-400/40 text-amber-200'
+                : syncBadge.tone === 'error'
+                  ? 'bg-rose-500/15 border-rose-400/50 text-rose-200'
+                  : 'bg-amber-500/15 border-amber-400/40 text-amber-200'
             }`}
+            title={syncError || undefined}
           >
-            {isOnline ? <Wifi className="w-3.5 h-3.5" aria-hidden="true" /> : <WifiOff className="w-3.5 h-3.5" aria-hidden="true" />}
-            <span>
-              {!isOnline
-                ? 'OFFLINE (INDEXEDDB + WAL ACTIVE)'
-                : syncMeta.hasPendingWrites || pendingWalCount > 0
-                  ? `SYNCING (${pendingWalCount || 'PENDING'})`
-                  : 'CLOUD SYNC READY'}
-            </span>
+            {isOnline && syncBadge.tone !== 'error' ? (
+              <Wifi className="w-3.5 h-3.5" aria-hidden="true" />
+            ) : (
+              <WifiOff className="w-3.5 h-3.5" aria-hidden="true" />
+            )}
+            <span>{syncBadge.label}</span>
           </span>
 
           <span className="text-slate-300">
@@ -421,14 +945,14 @@ export default function EventCheckInTab({ session, onShowToast }) {
             <button
               type="button"
               onClick={async () => {
-                const count = await firebaseData.flushPendingWal(activeEvent?.id);
-                refreshWal(activeEvent?.id);
+                const count = await firebaseData.flushPendingWal(selectedEventId);
+                refreshWal(selectedEventId);
                 if (onShowToast) onShowToast(`Flushed ${count} queued WAL check-in(s).`);
               }}
               className="px-2.5 py-1 rounded-lg bg-[#6D28D9]/40 hover:bg-[#6D28D9]/60 border border-[#FFD700]/40 text-white flex items-center gap-1 cursor-pointer"
             >
               <RefreshCw className="w-3 h-3" aria-hidden="true" />
-              <span>Retry Sync</span>
+              <span>Retry Upload</span>
             </button>
           )}
         </div>
@@ -439,18 +963,43 @@ export default function EventCheckInTab({ session, onShowToast }) {
         </div>
       </div>
 
-      {/* Active Event Config & Banner Toggle */}
+      {syncError && (
+        <div role="alert" className="p-3 rounded-xl bg-rose-500/15 border border-rose-500/40 text-rose-200 text-xs font-mono flex items-center justify-between gap-3">
+          <div className="flex items-center gap-2 min-w-0">
+            <AlertCircle className="w-4 h-4 text-rose-400 shrink-0" aria-hidden="true" />
+            <span className="truncate" title={syncError}>{syncError}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => triggerServerCheckInRefresh(selectedEventId, true)}
+            className="px-2.5 py-1 rounded-lg bg-rose-500/25 hover:bg-rose-500/35 text-white font-bold shrink-0 cursor-pointer"
+          >
+            Retry Sync
+          </button>
+        </div>
+      )}
+
+      {/* 1. MULTI-EVENT LIST MANAGER */}
       <div className="glass-card p-5 rounded-2xl border border-[#FFD700]/30 space-y-4">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div>
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               <QrCode className="w-4 h-4 text-[#FFD700]" aria-hidden="true" />
               <h4 className="font-mono text-xs font-bold text-white uppercase">
-                ACTIVE CAMPUS EVENT &amp; PUBLIC BANNER TOGGLE
+                EVENT CHECK-IN MANAGER
               </h4>
+              {activeEventBanner?.active ? (
+                <span className="text-[10px] font-mono px-2.5 py-0.5 rounded-full bg-emerald-500/20 border border-emerald-400/50 text-emerald-300 font-bold">
+                  LIVE PUBLIC BANNER: {activeEventBanner.title}
+                </span>
+              ) : (
+                <span className="text-[10px] font-mono px-2.5 py-0.5 rounded-full bg-white/[0.05] border border-white/15 text-slate-400">
+                  PUBLIC BANNER: OFF
+                </span>
+              )}
             </div>
             <p className="text-[11px] font-mono text-slate-400 mt-1">
-              Controls <code className="text-[#FFD700]">site_config/active_event</code> across both Full &amp; Lite sites.
+              Select any active or archived event to scan check-ins, monitor headcount, or export CSV. Only 1 event can be live on the public banner.
             </p>
           </div>
 
@@ -461,94 +1010,197 @@ export default function EventCheckInTab({ session, onShowToast }) {
                 cyberAudio.playClick();
                 setShowSheetsPanel((prev) => !prev);
               }}
-              className="min-h-[40px] px-3.5 py-2 rounded-xl bg-white/[0.04] hover:bg-white/[0.08] border border-white/15 text-slate-200 hover:text-[#FFD700] font-mono text-xs flex items-center gap-1.5 cursor-pointer"
+              className="min-h-[38px] px-3 py-1.5 rounded-xl bg-white/[0.04] hover:bg-white/[0.08] border border-white/15 text-slate-200 hover:text-[#FFD700] font-mono text-xs flex items-center gap-1.5 cursor-pointer"
             >
-              <FileSpreadsheet className="w-4 h-4 text-emerald-400" aria-hidden="true" />
+              <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-400" aria-hidden="true" />
               <span>{showSheetsPanel ? 'Hide Sheets Mirror' : 'Google Sheets Mirror'}</span>
             </button>
 
             <button
               type="button"
-              disabled={isSavingEvent}
-              onClick={handleQuickToggleBanner}
-              className={`min-h-[40px] px-4 py-2 rounded-xl font-mono text-xs font-bold flex items-center justify-center gap-2 transition-all cursor-pointer border ${
-                activeEvent?.active
-                  ? 'bg-emerald-500/20 border-emerald-400/60 text-emerald-300 hover:bg-emerald-500/30 shadow-[0_0_20px_rgba(16,185,129,0.2)]'
-                  : 'bg-white/[0.04] border-white/15 text-slate-300 hover:border-[#FFD700]/50 hover:text-[#FFD700]'
-              }`}
+              onClick={openNewEventModal}
+              className="min-h-[38px] px-4 py-1.5 rounded-xl btn-primary-purple font-mono text-xs font-bold text-white flex items-center gap-1.5 cursor-pointer"
             >
-              <Power className="w-4 h-4" aria-hidden="true" />
-              <span>
-                {activeEvent?.active ? 'EVENT PASS BANNER: ON (LIVE)' : 'EVENT PASS BANNER: OFF'}
-              </span>
+              <Plus className="w-3.5 h-3.5 text-[#FFD700]" aria-hidden="true" />
+              <span>+ New Event</span>
             </button>
           </div>
         </div>
 
-        <form onSubmit={handleSaveEventConfig} className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs font-mono">
-          <div>
-            <label htmlFor="ev-cfg-id" className="text-slate-300 block mb-1">EVENT ID (DOC SLUG):</label>
-            <input
-              id="ev-cfg-id"
-              type="text"
-              required
-              value={eventForm.id || ''}
-              onChange={(e) => setEventForm({ ...eventForm, id: e.target.value })}
-              placeholder="codx-ga-2026"
-              className="glass-input w-full px-3 py-2 rounded-xl min-h-[42px]"
-            />
+        {/* Active & Draft vs Archived Filter Pills */}
+        <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-white/[0.08]">
+          <div className="flex items-center gap-2" role="tablist" aria-label="Filter events by status">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={eventsFilter === 'active'}
+              onClick={() => {
+                cyberAudio.playClick();
+                setEventsFilter('active');
+              }}
+              className={`min-h-[34px] px-3.5 py-1 rounded-xl font-mono text-xs transition-all cursor-pointer ${
+                eventsFilter === 'active'
+                  ? 'bg-[#6D28D9] text-white font-bold shadow-[0_0_12px_rgba(109,40,217,0.4)]'
+                  : 'bg-white/[0.04] text-slate-300 hover:text-white border border-white/10'
+              }`}
+            >
+              Active &amp; Draft ({activeEvents.length})
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={eventsFilter === 'archived'}
+              onClick={() => {
+                cyberAudio.playClick();
+                setEventsFilter('archived');
+              }}
+              className={`min-h-[34px] px-3.5 py-1 rounded-xl font-mono text-xs transition-all cursor-pointer ${
+                eventsFilter === 'archived'
+                  ? 'bg-[#6D28D9] text-white font-bold shadow-[0_0_12px_rgba(109,40,217,0.4)]'
+                  : 'bg-white/[0.04] text-slate-300 hover:text-white border border-white/10'
+              }`}
+            >
+              Archived ({archivedEvents.length})
+            </button>
           </div>
-          <div>
-            <label htmlFor="ev-cfg-title" className="text-slate-300 block mb-1">EVENT TITLE:</label>
-            <input
-              id="ev-cfg-title"
-              type="text"
-              required
-              value={eventForm.title || ''}
-              onChange={(e) => setEventForm({ ...eventForm, title: e.target.value })}
-              placeholder="CODX General Assembly 2026"
-              className="glass-input w-full px-3 py-2 rounded-xl min-h-[42px]"
-            />
+        </div>
+
+        {/* Events Strip / Cards */}
+        {isLoadingEvents && eventsList.length === 0 ? (
+          <div className="p-4 rounded-xl bg-black/30 border border-white/10 text-xs font-mono text-slate-400">
+            Loading events from Firestore...
           </div>
-          <div>
-            <label htmlFor="ev-cfg-date" className="text-slate-300 block mb-1">DATE / SCHEDULE:</label>
-            <input
-              id="ev-cfg-date"
-              type="text"
-              value={eventForm.dateLabel || ''}
-              onChange={(e) => setEventForm({ ...eventForm, dateLabel: e.target.value })}
-              placeholder="DEC 20, 2026 • 1PM"
-              className="glass-input w-full px-3 py-2 rounded-xl min-h-[42px]"
-            />
-          </div>
-          <div>
-            <label htmlFor="ev-cfg-venue" className="text-slate-300 block mb-1">VENUE &amp; SAVE:</label>
-            <div className="flex gap-2">
-              <input
-                id="ev-cfg-venue"
-                type="text"
-                value={eventForm.venue || ''}
-                onChange={(e) => setEventForm({ ...eventForm, venue: e.target.value })}
-                placeholder="FEU Diliman"
-                className="glass-input flex-1 min-w-0 px-3 py-2 rounded-xl min-h-[42px]"
-              />
-              <button
-                type="submit"
-                disabled={isSavingEvent}
-                className="min-h-[42px] px-4 rounded-xl btn-primary-purple font-bold text-white shrink-0 cursor-pointer"
-              >
-                SAVE
-              </button>
+        ) : visibleEvents.length === 0 ? (
+          <div className="p-5 rounded-xl bg-black/30 border border-white/10 text-center space-y-2">
+            <Calendar className="w-6 h-6 text-[#FFD700]/70 mx-auto" aria-hidden="true" />
+            <div className="text-xs font-mono text-slate-300">
+              {eventsFilter === 'archived'
+                ? 'No archived events yet.'
+                : 'No active events yet. Click "+ New Event" to create one.'}
             </div>
           </div>
-        </form>
+        ) : (
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3 max-h-[260px] overflow-y-auto pr-1">
+            {visibleEvents.map((ev) => {
+              const isSelected = selectedEventId === ev.id;
+              const isLiveBanner = Boolean(activeEventBanner?.active && activeEventBanner?.id === ev.id);
+              const isArchived = ev.status === 'archived';
 
-        {/* Collapsible Free Google Sheets Mirror Settings */}
+              return (
+                <div
+                  key={ev.id}
+                  className={`p-3.5 rounded-2xl border transition-all flex flex-col justify-between gap-2.5 ${
+                    isSelected
+                      ? 'bg-[#170932]/90 border-[#FFD700] shadow-[0_0_18px_rgba(255,215,0,0.16)]'
+                      : 'bg-white/[0.02] border-white/10 hover:border-white/25'
+                  }`}
+                >
+                  <div className="space-y-1">
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="font-['Space_Grotesk'] font-bold text-white text-sm leading-snug">
+                        {ev.title}
+                      </div>
+                      <div className="flex items-center gap-1 shrink-0">
+                        {isLiveBanner && (
+                          <span className="text-[9px] font-mono px-2 py-0.5 rounded-full bg-emerald-500/20 border border-emerald-400/50 text-emerald-300 font-bold">
+                            LIVE BANNER
+                          </span>
+                        )}
+                        {isSelected && (
+                          <span className="text-[9px] font-mono px-2 py-0.5 rounded-full bg-[#FFD700]/20 border border-[#FFD700]/50 text-[#FFD700] font-bold">
+                            SELECTED
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                    <div className="text-[11px] font-mono text-purple-300">
+                      ID: <code className="text-[#FFD700]">{ev.id}</code>
+                    </div>
+                    {(ev.dateLabel || ev.venue) && (
+                      <div className="text-[11px] font-mono text-slate-400">
+                        {[ev.dateLabel, ev.venue].filter(Boolean).join(' • ')}
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-1.5 pt-2 border-t border-white/[0.06] font-mono text-[11px]">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        cyberAudio.playClick();
+                        setSelectedEventId(ev.id);
+                      }}
+                      className={`min-h-[32px] px-2.5 py-1 rounded-lg font-bold flex items-center gap-1 cursor-pointer ${
+                        isSelected
+                          ? 'bg-[#FFD700] text-[#0a0414]'
+                          : 'bg-white/[0.06] hover:bg-white/[0.12] text-white border border-white/15'
+                      }`}
+                    >
+                      {isSelected ? <Check className="w-3 h-3" aria-hidden="true" /> : null}
+                      <span>{isSelected ? 'Selected' : 'Select'}</span>
+                    </button>
+
+                    {!isArchived && (
+                      <button
+                        type="button"
+                        disabled={isMutatingEvent}
+                        onClick={() => handleToggleBannerLive(ev)}
+                        className={`min-h-[32px] px-2.5 py-1 rounded-lg font-bold border flex items-center gap-1 cursor-pointer ${
+                          isLiveBanner
+                            ? 'bg-emerald-500/20 border-emerald-400/50 text-emerald-200 hover:bg-emerald-500/30'
+                            : 'bg-white/[0.04] border-white/15 text-slate-200 hover:border-[#FFD700]/50 hover:text-[#FFD700]'
+                        }`}
+                      >
+                        <Power className="w-3 h-3" aria-hidden="true" />
+                        <span>{isLiveBanner ? 'Banner: ON' : 'Set Live on Banner'}</span>
+                      </button>
+                    )}
+
+                    <button
+                      type="button"
+                      onClick={() => openEditEventModal(ev)}
+                      className="min-h-[32px] px-2.5 py-1 rounded-lg bg-white/[0.04] hover:bg-white/[0.1] border border-white/10 text-slate-200 flex items-center gap-1 cursor-pointer"
+                    >
+                      <Edit3 className="w-3 h-3" aria-hidden="true" />
+                      <span>Edit</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      disabled={isMutatingEvent}
+                      onClick={() => handleToggleArchive(ev)}
+                      className="min-h-[32px] px-2.5 py-1 rounded-lg bg-white/[0.04] hover:bg-white/[0.1] border border-white/10 text-slate-300 hover:text-amber-200 flex items-center gap-1 cursor-pointer"
+                    >
+                      {isArchived ? <RotateCcw className="w-3 h-3" aria-hidden="true" /> : <Archive className="w-3 h-3" aria-hidden="true" />}
+                      <span>{isArchived ? 'Restore' : 'Archive'}</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      disabled={isMutatingEvent}
+                      onClick={() => {
+                        cyberAudio.playClick();
+                        setDeleteTargetEvent(ev);
+                      }}
+                      aria-label={`Delete ${ev.title}`}
+                      className="min-h-[32px] px-2.5 py-1 rounded-lg bg-rose-500/10 hover:bg-rose-500/25 border border-rose-500/30 text-rose-300 flex items-center gap-1 cursor-pointer ml-auto"
+                    >
+                      <Trash2 className="w-3 h-3" aria-hidden="true" />
+                      <span>Delete</span>
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+
+        {/* Collapsible Optional Google Sheets Mirror Settings */}
         {showSheetsPanel && (
           <form onSubmit={handleSaveSheetsConfig} className="pt-4 mt-2 border-t border-white/10 grid grid-cols-1 md:grid-cols-12 gap-3 text-xs font-mono items-end">
             <div className="md:col-span-6">
               <label htmlFor="sheets-webhook-url" className="text-slate-300 block mb-1">
-                GOOGLE APPS SCRIPT WEB APP URL (<code className="text-emerald-300">google-apps-script/checkinWebhook.gs</code>):
+                GOOGLE APPS SCRIPT WEB APP URL (OPTIONAL - <code className="text-emerald-300">google-apps-script/checkinWebhook.gs</code>):
               </label>
               <input
                 id="sheets-webhook-url"
@@ -590,312 +1242,877 @@ export default function EventCheckInTab({ session, onShowToast }) {
         )}
       </div>
 
-      {/* UNIFIED SIDE-BY-SIDE SCANNER + LIVE ATTENDANCE LIST */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
-        {/* LEFT COLUMN (5 cols): QR Camera Scanner & Instant Scan Feedback */}
-        <div className="lg:col-span-5 glass-card p-5 rounded-2xl border border-white/10 space-y-4">
-          <div className="flex items-center justify-between gap-2">
-            <div>
-              <h4 className="font-mono text-xs font-bold text-white">CAMERA QR SCANNER</h4>
-              <p className="text-[10px] font-mono text-slate-400">
-                1.5s cooldown • preserves original check-in timestamp
-              </p>
-            </div>
-            {!isCameraRunning ? (
-              <button
-                type="button"
-                onClick={startCamera}
-                className="min-h-[38px] px-3.5 py-1.5 rounded-xl btn-primary-purple text-xs font-mono font-bold flex items-center gap-1.5 cursor-pointer shrink-0"
-              >
-                <Camera className="w-3.5 h-3.5" aria-hidden="true" />
-                <span>START CAMERA</span>
-              </button>
-            ) : (
-              <button
-                type="button"
-                onClick={stopCamera}
-                className="min-h-[38px] px-3.5 py-1.5 rounded-xl bg-rose-500/20 border border-rose-500/40 text-rose-200 text-xs font-mono font-bold flex items-center gap-1.5 cursor-pointer shrink-0"
-              >
-                <CameraOff className="w-3.5 h-3.5" aria-hidden="true" />
-                <span>STOP CAMERA</span>
-              </button>
-            )}
-          </div>
-
-          {cameraError && (
-            <div className="p-3 rounded-xl bg-rose-500/15 border border-rose-500/30 text-rose-200 text-xs font-mono">
-              {cameraError}
-            </div>
-          )}
-
-          <div className="rounded-2xl overflow-hidden bg-black/85 border border-white/10 min-h-[240px] flex items-center justify-center relative">
-            <div id={scannerRegionId} className="w-full" />
-            {!isCameraRunning && (
-              <div className="absolute inset-0 flex flex-col items-center justify-center p-5 text-center pointer-events-none">
-                <QrCode className="w-10 h-10 text-[#FFD700]/70 mb-2" aria-hidden="true" />
-                <p className="text-xs font-mono text-slate-300">
-                  Tap <strong>START CAMERA</strong> to scan attendee QR passes.
+      {/* UNIFIED SIDE-BY-SIDE SCANNER + MANUAL ENTRY + LIVE ATTENDANCE LIST */}
+      {!selectedEvent ? (
+        <div className="glass-panel p-8 rounded-2xl border border-white/10 text-center space-y-3 font-mono">
+          <Calendar className="w-8 h-8 text-[#FFD700] mx-auto" aria-hidden="true" />
+          <div className="text-sm font-bold text-white">No Event Selected</div>
+          <p className="text-xs text-slate-400 max-w-md mx-auto">
+            Create or select an event in the manager above to enable QR scanning, fast manual check-in, and CSV export.
+          </p>
+        </div>
+      ) : (
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+          {/* LEFT COLUMN (5 cols): QR Camera Scanner + Toggleable Manual Entry / Raw QR */}
+          <div className="lg:col-span-5 glass-card p-5 rounded-2xl border border-white/10 space-y-4">
+            <div className="flex items-center justify-between gap-2">
+              <div>
+                <h4 className="font-mono text-xs font-bold text-white">CAMERA QR SCANNER</h4>
+                <p className="text-[10px] font-mono text-slate-400">
+                  1.5s cooldown • preserves original check-in timestamp
                 </p>
               </div>
-            )}
-          </div>
+              {!isCameraRunning ? (
+                <button
+                  type="button"
+                  disabled={!selectedEventId}
+                  onClick={startCamera}
+                  className="min-h-[38px] px-3.5 py-1.5 rounded-xl btn-primary-purple text-xs font-mono font-bold flex items-center gap-1.5 cursor-pointer shrink-0 disabled:opacity-50"
+                >
+                  <Camera className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>START CAMERA</span>
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={stopCamera}
+                  className="min-h-[38px] px-3.5 py-1.5 rounded-xl bg-rose-500/20 border border-rose-500/40 text-rose-200 text-xs font-mono font-bold flex items-center gap-1.5 cursor-pointer shrink-0"
+                >
+                  <CameraOff className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>STOP CAMERA</span>
+                </button>
+              )}
+            </div>
 
-          {/* Instant Scan Result Feedback */}
-          {scanResult && (
-            <div
-              role="status"
-              className={`p-4 rounded-2xl border space-y-2 font-mono ${
-                scanResult.status === 'checked_in'
-                  ? 'bg-emerald-500/12 border-emerald-400/55'
-                  : scanResult.status === 'already_checked_in' || scanResult.status === 'queued_offline'
-                    ? 'bg-amber-500/12 border-amber-400/55'
-                    : 'bg-rose-500/12 border-rose-400/55'
-              }`}
-            >
-              <div className="flex items-center justify-between gap-2 text-xs font-bold">
-                <div className="flex items-center gap-2">
-                  {scanResult.status === 'error' ? (
-                    <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0" aria-hidden="true" />
-                  ) : (
-                    <CheckCircle2
-                      className={`w-4 h-4 shrink-0 ${
-                        scanResult.status === 'checked_in' ? 'text-emerald-400' : 'text-amber-300'
-                      }`}
-                      aria-hidden="true"
-                    />
-                  )}
-                  <span
-                    className={
-                      scanResult.status === 'checked_in'
-                        ? 'text-emerald-300'
-                        : scanResult.status === 'error'
-                          ? 'text-rose-300'
-                          : 'text-amber-200'
-                    }
-                  >
-                    {scanResult.badgeLabel ? `[${scanResult.badgeLabel}] ` : ''}{scanResult.message}
-                  </span>
-                </div>
-                {scanResult.verifiedTag === true && (
-                  <span className="text-[10px] px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 border border-emerald-400/40">
-                    VERIFIED ID
-                  </span>
-                )}
+            {cameraError && (
+              <div className="p-3 rounded-xl bg-rose-500/15 border border-rose-500/30 text-rose-200 text-xs font-mono">
+                {cameraError}
               </div>
+            )}
 
-              {scanResult.attendee && (
-                <div className="p-3 rounded-xl bg-black/60 border border-white/10 text-xs space-y-1">
-                  <div className="font-['Space_Grotesk'] font-bold text-white text-sm">
-                    {scanResult.attendee.name}
-                  </div>
-                  <div className="text-[11px] text-[#FFD700] font-bold">
-                    {scanResult.attendee.studentId} • {scanResult.attendee.course} {scanResult.attendee.section}
-                  </div>
-                  <div className="text-[10px] text-slate-400 flex items-center justify-between">
-                    <span>{scanResult.attendee.role || 'Attendee'}</span>
-                    {scanResult.attendee.checkedInAt && (
-                      <span>
-                        Checked in: {new Date(scanResult.attendee.checkedInAt).toLocaleTimeString()}
-                      </span>
-                    )}
-                  </div>
+            <div className="rounded-2xl overflow-hidden bg-black/85 border border-white/10 min-h-[210px] flex items-center justify-center relative">
+              <div id={scannerRegionId} className="w-full" />
+              {!isCameraRunning && (
+                <div className="absolute inset-0 flex flex-col items-center justify-center p-5 text-center pointer-events-none">
+                  <QrCode className="w-9 h-9 text-[#FFD700]/70 mb-2" aria-hidden="true" />
+                  <p className="text-xs font-mono text-slate-300">
+                    Tap <strong>START CAMERA</strong> to scan passes for{' '}
+                    <span className="text-[#FFD700]">{selectedEvent.title}</span>.
+                  </p>
                 </div>
               )}
             </div>
+
+            {/* Instant Confirmation Feedback Card */}
+            {scanResult && (
+              <div
+                role="status"
+                className={`p-4 rounded-2xl border space-y-2 font-mono ${
+                  scanResult.status === 'checked_in'
+                    ? 'bg-emerald-500/12 border-emerald-400/55'
+                    : scanResult.status === 'already_checked_in' || scanResult.status === 'queued_offline'
+                      ? 'bg-amber-500/12 border-amber-400/55'
+                      : 'bg-rose-500/12 border-rose-400/55'
+                }`}
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-bold">
+                  <div className="flex items-center gap-2">
+                    {scanResult.status === 'error' ? (
+                      <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0" aria-hidden="true" />
+                    ) : (
+                      <CheckCircle2
+                        className={`w-4 h-4 shrink-0 ${
+                          scanResult.status === 'checked_in' ? 'text-emerald-400' : 'text-amber-300'
+                        }`}
+                        aria-hidden="true"
+                      />
+                    )}
+                    <span
+                      className={
+                        scanResult.status === 'checked_in'
+                          ? 'text-emerald-300'
+                          : scanResult.status === 'error'
+                            ? 'text-rose-300'
+                            : 'text-amber-200'
+                      }
+                    >
+                      [{scanResult.badgeLabel}] {scanResult.message}
+                    </span>
+                  </div>
+                  {scanResult.verifiedTag === true && (
+                    <span className="text-[10px] px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 border border-emerald-400/40">
+                      VERIFIED ID
+                    </span>
+                  )}
+                </div>
+
+                {scanResult.syncLabel && (
+                  <div
+                    className={`text-[10px] flex items-center gap-1.5 ${
+                      scanResult.syncFailed
+                        ? 'text-rose-300'
+                        : scanResult.cloudSynced
+                          ? 'text-emerald-300'
+                          : 'text-amber-200'
+                    }`}
+                  >
+                    {!scanResult.cloudSynced && !scanResult.syncFailed ? (
+                      <Loader2 className="w-3 h-3 animate-spin" aria-hidden="true" />
+                    ) : null}
+                    <span>{scanResult.syncLabel}</span>
+                  </div>
+                )}
+
+                {scanResult.attendee && (
+                  <div className="p-3 rounded-xl bg-black/60 border border-white/10 text-xs space-y-1">
+                    <div className="font-['Space_Grotesk'] font-bold text-white text-sm">
+                      {scanResult.attendee.name || 'Walk-in'}
+                    </div>
+                    <div className="text-[11px] text-[#FFD700] font-bold">
+                      {scanResult.attendee.studentId} • {scanResult.attendee.course} {scanResult.attendee.section}
+                    </div>
+                    <div className="text-[10px] text-slate-400 flex items-center justify-between">
+                      <span>{scanResult.attendee.role || 'Attendee'}</span>
+                      {scanResult.attendee.checkedInAt && (
+                        <span>
+                          Checked in: {formatTimeSafe(scanResult.attendee.checkedInAt)}
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* Toggleable Manual Entry vs Raw QR / Hardware Scanner */}
+            <div className="pt-2 border-t border-white/10 space-y-3">
+              <div className="flex items-center justify-between gap-2">
+                <div className="inline-flex rounded-xl p-1 bg-black/45 border border-white/10 text-[11px] font-mono">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      cyberAudio.playClick();
+                      setEntryMode('manual');
+                    }}
+                    className={`px-3 py-1.5 rounded-lg font-bold flex items-center gap-1.5 cursor-pointer transition-all ${
+                      entryMode === 'manual'
+                        ? 'bg-[#6D28D9] text-white shadow'
+                        : 'text-slate-300 hover:text-white'
+                    }`}
+                  >
+                    <UserPlus className="w-3.5 h-3.5 text-[#FFD700]" aria-hidden="true" />
+                    <span>Manual Entry</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      cyberAudio.playClick();
+                      setEntryMode('raw');
+                    }}
+                    className={`px-3 py-1.5 rounded-lg font-bold flex items-center gap-1.5 cursor-pointer transition-all ${
+                      entryMode === 'raw'
+                        ? 'bg-[#6D28D9] text-white shadow'
+                        : 'text-slate-300 hover:text-white'
+                    }`}
+                  >
+                    <Keyboard className="w-3.5 h-3.5 text-[#FFD700]" aria-hidden="true" />
+                    <span>Raw QR / Scanner</span>
+                  </button>
+                </div>
+
+                {entryMode === 'manual' && (
+                  <button
+                    type="button"
+                    onClick={openOptionsModal}
+                    className="px-2.5 py-1.5 rounded-lg bg-white/[0.04] hover:bg-white/[0.1] border border-white/15 text-[#FFD700] font-mono text-[10px] font-bold flex items-center gap-1 cursor-pointer"
+                  >
+                    <SlidersHorizontal className="w-3 h-3" aria-hidden="true" />
+                    <span>Edit Courses &amp; Blocks</span>
+                  </button>
+                )}
+              </div>
+
+              {entryMode === 'manual' ? (
+                <form onSubmit={handleManualEntrySubmit} className="space-y-2.5 text-xs font-mono">
+                  {manualFormError && (
+                    <div role="alert" className="p-2.5 rounded-xl bg-rose-500/15 border border-rose-500/35 text-rose-200 text-[11px]">
+                      {manualFormError}
+                    </div>
+                  )}
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    <div>
+                      <label htmlFor="m-student-id" className="text-slate-300 block mb-1">
+                        STUDENT ID *
+                      </label>
+                      <input
+                        id="m-student-id"
+                        type="text"
+                        required
+                        maxLength={32}
+                        value={manualStudentId}
+                        onChange={(e) => setManualStudentId(e.target.value)}
+                        placeholder="e.g. 2024001234"
+                        className="glass-input w-full px-3 py-2 rounded-xl min-h-[40px]"
+                      />
+                      {manualStudentId.trim() && (
+                        <span className="text-[10px] text-slate-400 block mt-0.5">
+                          ID: <strong className="text-[#FFD700]">{normalizeStudentId(manualStudentId) || '...'}</strong>
+                        </span>
+                      )}
+                    </div>
+
+                    <div>
+                      <label htmlFor="m-full-name" className="text-slate-300 block mb-1">
+                        FULL NAME (OPTIONAL)
+                      </label>
+                      <input
+                        id="m-full-name"
+                        type="text"
+                        maxLength={80}
+                        value={manualFullName}
+                        onChange={(e) => setManualFullName(e.target.value)}
+                        placeholder="Leave blank for Walk-in"
+                        className="glass-input w-full px-3 py-2 rounded-xl min-h-[40px]"
+                      />
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    <div>
+                      <label htmlFor="m-course" className="text-slate-300 block mb-1">COURSE</label>
+                      <select
+                        id="m-course"
+                        value={manualCourse}
+                        onChange={(e) => setManualCourse(e.target.value)}
+                        className="glass-input w-full px-2.5 py-2 rounded-xl bg-[#120a22] min-h-[40px]"
+                      >
+                        {checkinOptions.courses.map((c) => (
+                          <option key={c} value={c}>{c}</option>
+                        ))}
+                        <option value="__OTHER__">Other (type manually)</option>
+                      </select>
+                      {manualCourse === '__OTHER__' && (
+                        <input
+                          type="text"
+                          required
+                          maxLength={24}
+                          value={manualCustomCourse}
+                          onChange={(e) => setManualCustomCourse(e.target.value)}
+                          placeholder="Type course..."
+                          aria-label="Custom course"
+                          className="glass-input w-full px-3 py-1.5 rounded-xl mt-1.5 text-[11px]"
+                        />
+                      )}
+                    </div>
+
+                    <div>
+                      <label htmlFor="m-block" className="text-slate-300 block mb-1">BLOCK / SECTION</label>
+                      <select
+                        id="m-block"
+                        value={manualBlock}
+                        onChange={(e) => setManualBlock(e.target.value)}
+                        className="glass-input w-full px-2.5 py-2 rounded-xl bg-[#120a22] min-h-[40px]"
+                      >
+                        {checkinOptions.blocks.map((b) => (
+                          <option key={b} value={b}>{b}</option>
+                        ))}
+                        <option value="__OTHER__">Other (type manually)</option>
+                      </select>
+                      {manualBlock === '__OTHER__' && (
+                        <input
+                          type="text"
+                          required
+                          maxLength={20}
+                          value={manualCustomBlock}
+                          onChange={(e) => setManualCustomBlock(e.target.value)}
+                          placeholder="Type block/section..."
+                          aria-label="Custom block or section"
+                          className="glass-input w-full px-3 py-1.5 rounded-xl mt-1.5 text-[11px]"
+                        />
+                      )}
+                    </div>
+                  </div>
+
+                  <button
+                    type="submit"
+                    disabled={isSubmittingManual || !selectedEventId}
+                    className="w-full min-h-[42px] py-2 rounded-xl btn-glass-gold font-bold cursor-pointer disabled:opacity-50"
+                  >
+                    {isSubmittingManual ? 'SAVING CHECK-IN...' : 'CHECK IN'}
+                  </button>
+                </form>
+              ) : (
+                <form onSubmit={handleRawQrSubmit} className="space-y-2 text-xs font-mono">
+                  <label htmlFor="manual-qr-input" className="text-slate-400 block text-[11px]">
+                    PASTE QR STRING OR HARDWARE SCANNER INPUT:
+                  </label>
+                  <div className="flex gap-2">
+                    <input
+                      id="manual-qr-input"
+                      type="text"
+                      value={manualQr}
+                      onChange={(e) => setManualQr(e.target.value)}
+                      placeholder="CODX|2024001234|Juan Dela Cruz|BSCS-SE|CS21"
+                      className="glass-input flex-1 min-w-0 px-3 py-2 rounded-xl min-h-[40px] text-[11px]"
+                    />
+                    <button
+                      type="submit"
+                      disabled={!selectedEventId}
+                      className="min-h-[40px] px-4 rounded-xl btn-glass-gold font-bold cursor-pointer shrink-0 disabled:opacity-50"
+                    >
+                      CHECK IN
+                    </button>
+                  </div>
+                </form>
+              )}
+            </div>
+          </div>
+
+          {/* RIGHT COLUMN (7 cols): Live Checked-In Attendees List + Sync Recovery */}
+          <div className="lg:col-span-7 space-y-3">
+            <div className="glass-card p-4 rounded-2xl border border-white/10 space-y-3">
+              {/* Active Event ID & Last Server Sync bar */}
+              <div className="flex flex-wrap items-center justify-between gap-2 pb-2.5 border-b border-white/[0.06] text-[11px] font-mono">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="text-slate-400">
+                    Event ID: <code className="text-[#FFD700] font-bold">{selectedEvent.id}</code>
+                  </span>
+                  <span className="text-slate-600">•</span>
+                  <span className="text-slate-300">
+                    Last server sync: <strong className="text-emerald-300">{formatSyncClock(lastServerSyncAt)}</strong>
+                  </span>
+                </div>
+                <span className="text-[10px] text-purple-300 truncate max-w-[260px]" title={selectedEvent.title}>
+                  {selectedEvent.title}
+                </span>
+              </div>
+
+              {/* Headcount, Sync Now, Export CSV, and Pause Live List */}
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-2">
+                  <div className="px-3.5 py-2 rounded-xl bg-[#6D28D9]/25 border border-[#FFD700]/40 font-mono text-xs">
+                    <span className="text-slate-300">CHECKED IN: </span>
+                    <strong className="text-[#FFD700] text-sm">{checkIns.length}</strong>
+                  </div>
+
+                  <button
+                    type="button"
+                    disabled={isManualSyncing || !selectedEventId}
+                    onClick={() => {
+                      cyberAudio.playClick();
+                      triggerServerCheckInRefresh(selectedEventId, true);
+                    }}
+                    className="min-h-[38px] px-3 py-1.5 rounded-xl bg-white/[0.04] hover:bg-white/[0.1] border border-white/15 text-slate-200 hover:text-[#FFD700] font-mono text-xs font-bold flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                  >
+                    <RefreshCw className={`w-3.5 h-3.5 text-[#FFD700] ${isManualSyncing ? 'animate-spin' : ''}`} aria-hidden="true" />
+                    <span>{isManualSyncing ? 'SYNCING...' : 'SYNC NOW'}</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    disabled={displayedCheckIns.length === 0 && walEntries.length === 0}
+                    onClick={() => {
+                      cyberAudio.playClick();
+                      const rows = displayedCheckIns.length > 0 ? displayedCheckIns : walEntries;
+                      exportCheckInsToCsv(rows, selectedEvent?.id || 'attendance');
+                      if (onShowToast) onShowToast('Backup CSV downloaded!');
+                    }}
+                    className="min-h-[38px] px-3.5 py-1.5 rounded-xl btn-glass-gold font-mono text-xs font-bold flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                  >
+                    <Download className="w-3.5 h-3.5 text-[#FFD700]" aria-hidden="true" />
+                    <span>EXPORT CSV</span>
+                  </button>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    cyberAudio.playClick();
+                    setIsListPaused((prev) => !prev);
+                  }}
+                  aria-pressed={isListPaused}
+                  className={`min-h-[38px] px-3 py-1.5 rounded-xl font-mono text-xs font-bold border flex items-center gap-1.5 cursor-pointer transition-all ${
+                    isListPaused
+                      ? 'bg-amber-500/20 border-amber-400/50 text-amber-200'
+                      : 'bg-white/[0.04] border-white/15 text-slate-300 hover:text-white'
+                  }`}
+                  title="Pause live Firestore reads on extra rush-hour scanning phones"
+                >
+                  {isListPaused ? (
+                    <>
+                      <Play className="w-3.5 h-3.5 text-emerald-400" aria-hidden="true" />
+                      <span>RESUME LIVE LIST</span>
+                    </>
+                  ) : (
+                    <>
+                      <Pause className="w-3.5 h-3.5 text-[#FFD700]" aria-hidden="true" />
+                      <span>PAUSE LIVE LIST</span>
+                    </>
+                  )}
+                </button>
+              </div>
+
+              {/* Filter, Client-Side Sort & Search */}
+              <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5 text-xs font-mono">
+                <div className="sm:col-span-5 relative">
+                  <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" aria-hidden="true" />
+                  <input
+                    type="text"
+                    value={searchQuery}
+                    onChange={(e) => setSearchQuery(e.target.value)}
+                    aria-label="Search checked-in attendees"
+                    placeholder="Search ID, name, section..."
+                    className="glass-input w-full pl-9 pr-3 py-2 rounded-xl min-h-[40px]"
+                  />
+                </div>
+
+                <div className="sm:col-span-3">
+                  <select
+                    value={courseFilter}
+                    onChange={(e) => setCourseFilter(e.target.value)}
+                    aria-label="Filter by course"
+                    className="glass-input w-full px-2.5 py-2 rounded-xl bg-[#120a22] min-h-[40px]"
+                  >
+                    {coursesFilterOptions.map((c) => (
+                      <option key={c} value={c}>
+                        {c === 'ALL' ? 'All Courses' : c}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div className="sm:col-span-4">
+                  <select
+                    value={sortBy}
+                    onChange={(e) => setSortBy(e.target.value)}
+                    aria-label="Sort checked-in attendees"
+                    className="glass-input w-full px-2.5 py-2 rounded-xl bg-[#120a22] min-h-[40px]"
+                  >
+                    <option value="newest">Sort: Newest First</option>
+                    <option value="oldest">Sort: Oldest First</option>
+                    <option value="name-asc">Sort: Name A-Z</option>
+                    <option value="name-desc">Sort: Name Z-A</option>
+                    <option value="student-id">Sort: Student ID</option>
+                  </select>
+                </div>
+              </div>
+            </div>
+
+            {/* Live Attendance Table */}
+            <div className="glass-panel rounded-2xl border border-white/10 overflow-hidden">
+              {isListPaused && (
+                <div className="px-4 py-2 bg-amber-500/15 border-b border-amber-400/30 text-[11px] font-mono text-amber-200 flex items-center justify-between">
+                  <span>Live listener paused (0 Firestore list reads while paused).</span>
+                  <button
+                    type="button"
+                    onClick={() => setIsListPaused(false)}
+                    className="underline font-bold cursor-pointer"
+                  >
+                    Resume
+                  </button>
+                </div>
+              )}
+
+              {isLoadingAttendance && checkIns.length === 0 ? (
+                <div className="p-8 text-center text-xs font-mono text-slate-400">
+                  Loading attendance for <strong className="text-[#FFD700]">{selectedEvent.id}</strong>...
+                </div>
+              ) : displayedCheckIns.length === 0 ? (
+                <div className="p-8 text-center text-xs font-mono text-slate-400">
+                  No checked-in attendees match your filter yet.
+                </div>
+              ) : (
+                <div className="overflow-x-auto max-h-[460px] overflow-y-auto">
+                  <table className="w-full text-left font-mono text-xs">
+                    <thead className="bg-white/[0.04] border-b border-white/10 text-slate-300 sticky top-0">
+                      <tr>
+                        <th className="px-3.5 py-3">STUDENT ID</th>
+                        <th className="px-3.5 py-3">FULL NAME</th>
+                        <th className="px-3.5 py-3">COURSE / SEC</th>
+                        <th className="px-3.5 py-3">CHECKED IN</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-white/[0.06]">
+                      {displayedCheckIns.map((row) => (
+                        <tr key={row.id} className="hover:bg-white/[0.02]">
+                          <td className="px-3.5 py-2.5 text-[#FFD700] font-bold whitespace-nowrap">
+                            {row.studentId}
+                          </td>
+                          <td className="px-3.5 py-2.5 text-white">
+                            <div className="flex items-center gap-1.5">
+                              <span>{row.name || 'Walk-in'}</span>
+                              {row.source === 'manual' && (
+                                <span className="text-[9px] px-1.5 py-0.2 rounded bg-purple-500/20 border border-purple-400/35 text-purple-200">
+                                  MANUAL
+                                </span>
+                              )}
+                            </div>
+                            {row.role && row.role !== 'Attendee / Non-Member' && (
+                              <span className="text-[10px] text-purple-300">{row.role}</span>
+                            )}
+                          </td>
+                          <td className="px-3.5 py-2.5 text-slate-200 whitespace-nowrap">
+                            {row.course} • {row.section}
+                          </td>
+                          <td className="px-3.5 py-2.5 text-slate-400 whitespace-nowrap">
+                            <span>{formatTimeSafe(row?.checkedInAt)}</span>
+                            {row?.hasPendingWrites && (
+                              <span className="ml-1.5 text-[10px] px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-200 border border-amber-400/35">
+                                Syncing...
+                              </span>
+                            )}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL 1: CREATE / EDIT EVENT */}
+      <ModalPortal
+        isOpen={eventModalState.open}
+        onClose={() => setEventModalState({ open: false, mode: 'create', originalId: '' })}
+        ariaLabelledBy="event-modal-heading"
+      >
+        <div className="glass-panel max-w-lg w-full p-6 rounded-3xl border border-[#FFD700]/35 bg-[#0c0618]/98 shadow-2xl space-y-4">
+          <div className="flex items-center justify-between pb-3 border-b border-white/10">
+            <h3 id="event-modal-heading" className="font-['Space_Grotesk'] font-bold text-lg text-white">
+              {eventModalState.mode === 'create' ? 'CREATE NEW EVENT' : 'EDIT EVENT DETAILS'}
+            </h3>
+            <button
+              type="button"
+              onClick={() => setEventModalState({ open: false, mode: 'create', originalId: '' })}
+              aria-label="Close event dialog"
+              className="w-9 h-9 rounded-full bg-white/[0.05] border border-white/10 text-slate-400 hover:text-white flex items-center justify-center cursor-pointer"
+            >
+              <X className="w-4 h-4" aria-hidden="true" />
+            </button>
+          </div>
+
+          {eventModalError && (
+            <div role="alert" className="p-3 rounded-xl bg-rose-500/15 border border-rose-500/35 text-rose-200 text-xs font-mono">
+              {eventModalError}
+            </div>
           )}
 
-          {/* Manual QR / USB Scanner Input */}
-          <form onSubmit={handleManualSubmit} className="space-y-2 pt-2 border-t border-white/10 text-xs font-mono">
-            <label htmlFor="manual-qr-input" className="text-slate-400 flex items-center gap-1.5 text-[11px]">
-              <Keyboard className="w-3.5 h-3.5 text-[#FFD700]" aria-hidden="true" />
-              <span>MANUAL / HARDWARE SCANNER INPUT:</span>
-            </label>
-            <div className="flex gap-2">
+          <form onSubmit={handleSaveEventModal} className="space-y-3.5 text-xs font-mono">
+            <div>
+              <label htmlFor="modal-ev-title" className="text-slate-300 block mb-1">EVENT TITLE *</label>
               <input
-                id="manual-qr-input"
+                id="modal-ev-title"
                 type="text"
-                value={manualQr}
-                onChange={(e) => setManualQr(e.target.value)}
-                placeholder="CODX|2024001234|Juan Dela Cruz|BSCS-SE|CS21"
-                className="glass-input flex-1 min-w-0 px-3 py-2 rounded-xl min-h-[40px] text-[11px]"
+                required
+                maxLength={120}
+                value={eventModalForm.title}
+                onChange={(e) => {
+                  const nextTitle = e.target.value;
+                  setEventModalForm((prev) => ({
+                    ...prev,
+                    title: nextTitle,
+                    id:
+                      eventModalState.mode === 'create' && !idTouchedManually
+                        ? nextTitle.trim().toLowerCase().replace(/[^a-z0-9_-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 64)
+                        : prev.id
+                  }));
+                }}
+                placeholder="e.g. CODX General Assembly 2026"
+                className="glass-input w-full px-3.5 py-2.5 rounded-xl min-h-[42px]"
               />
+            </div>
+
+            <div>
+              <div className="flex items-center justify-between mb-1">
+                <label htmlFor="modal-ev-id" className="text-slate-300">EVENT ID (DOC SLUG) *</label>
+                {eventModalState.mode === 'edit' && (
+                  <label className="inline-flex items-center gap-1.5 text-[10px] text-amber-300 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={eventModalForm.unlockIdEdit}
+                      onChange={(e) => setEventModalForm((prev) => ({ ...prev, unlockIdEdit: e.target.checked }))}
+                    />
+                    <span>Unlock ID rename</span>
+                  </label>
+                )}
+              </div>
+              <input
+                id="modal-ev-id"
+                type="text"
+                required
+                disabled={eventModalState.mode === 'edit' && !eventModalForm.unlockIdEdit}
+                value={eventModalForm.id}
+                onChange={(e) => {
+                  setIdTouchedManually(true);
+                  setEventModalForm((prev) => ({ ...prev, id: e.target.value }));
+                }}
+                placeholder="codx-general-assembly-2026"
+                className="glass-input w-full px-3.5 py-2.5 rounded-xl min-h-[42px] disabled:opacity-60"
+              />
+              {eventModalState.mode === 'edit' && eventModalForm.unlockIdEdit && (
+                <p className="text-[10px] text-amber-300 mt-1">
+                  Warning: Existing check-in rows live under the old Event ID. Renaming creates a separate slug without moving past scans.
+                </p>
+              )}
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label htmlFor="modal-ev-date" className="text-slate-300 block mb-1">DATE / SCHEDULE</label>
+                <input
+                  id="modal-ev-date"
+                  type="text"
+                  maxLength={80}
+                  value={eventModalForm.dateLabel}
+                  onChange={(e) => setEventModalForm((prev) => ({ ...prev, dateLabel: e.target.value }))}
+                  placeholder="DEC 20, 2026 • 1PM"
+                  className="glass-input w-full px-3.5 py-2.5 rounded-xl min-h-[42px]"
+                />
+              </div>
+
+              <div>
+                <label htmlFor="modal-ev-venue" className="text-slate-300 block mb-1">VENUE:</label>
+                <input
+                  id="modal-ev-venue"
+                  type="text"
+                  maxLength={120}
+                  value={eventModalForm.venue}
+                  onChange={(e) => setEventModalForm((prev) => ({ ...prev, venue: e.target.value }))}
+                  placeholder="FEU Diliman"
+                  className="glass-input w-full px-3.5 py-2.5 rounded-xl min-h-[42px]"
+                />
+              </div>
+            </div>
+
+            <div className="flex justify-end gap-2 pt-3 border-t border-white/10">
+              <button
+                type="button"
+                onClick={() => setEventModalState({ open: false, mode: 'create', originalId: '' })}
+                className="min-h-[42px] px-4 rounded-xl bg-white/[0.05] border border-white/15 text-slate-300 hover:text-white cursor-pointer"
+              >
+                Cancel
+              </button>
               <button
                 type="submit"
-                className="min-h-[40px] px-4 rounded-xl btn-glass-gold font-bold cursor-pointer shrink-0"
+                disabled={isMutatingEvent}
+                className="min-h-[42px] px-5 rounded-xl btn-primary-purple font-bold text-white cursor-pointer disabled:opacity-50"
               >
-                CHECK IN
+                {isMutatingEvent ? 'SAVING...' : eventModalState.mode === 'create' ? 'CREATE EVENT' : 'SAVE CHANGES'}
               </button>
             </div>
           </form>
         </div>
+      </ModalPortal>
 
-        {/* RIGHT COLUMN (7 cols): Live Checked-In Attendees List */}
-        <div className="lg:col-span-7 space-y-3">
-          <div className="glass-card p-4 rounded-2xl border border-white/10 space-y-3">
-            {/* Headcount, Export CSV beside Headcount, and Pause Live List toggle */}
-            <div className="flex flex-wrap items-center justify-between gap-2.5">
-              <div className="flex flex-wrap items-center gap-2">
-                <div className="px-3.5 py-2 rounded-xl bg-[#6D28D9]/25 border border-[#FFD700]/40 font-mono text-xs">
-                  <span className="text-slate-300">CHECKED IN: </span>
-                  <strong className="text-[#FFD700] text-sm">{checkIns.length}</strong>
+      {/* MODAL 2: DELETE EVENT CONFIRMATION */}
+      <ModalPortal
+        isOpen={Boolean(deleteTargetEvent)}
+        onClose={() => setDeleteTargetEvent(null)}
+        ariaLabelledBy="delete-event-heading"
+      >
+        {deleteTargetEvent && (
+          <div className="glass-panel max-w-md w-full p-6 rounded-3xl border border-rose-500/45 bg-[#0c0618]/98 shadow-2xl space-y-4 font-mono">
+            <div className="flex items-start justify-between gap-3">
+              <div className="flex items-center gap-2.5">
+                <div className="w-10 h-10 rounded-xl bg-rose-500/20 border border-rose-400/40 flex items-center justify-center text-rose-300 shrink-0">
+                  <Trash2 className="w-5 h-5" aria-hidden="true" />
                 </div>
-
-                <button
-                  type="button"
-                  disabled={displayedCheckIns.length === 0 && walEntries.length === 0}
-                  onClick={() => {
-                    cyberAudio.playClick();
-                    const rows = displayedCheckIns.length > 0 ? displayedCheckIns : walEntries;
-                    exportCheckInsToCsv(rows, activeEvent?.id || 'attendance');
-                    if (onShowToast) onShowToast('Backup CSV downloaded!');
-                  }}
-                  className="min-h-[38px] px-3.5 py-1.5 rounded-xl btn-glass-gold font-mono text-xs font-bold flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
-                >
-                  <Download className="w-3.5 h-3.5 text-[#FFD700]" aria-hidden="true" />
-                  <span>EXPORT CSV</span>
-                </button>
+                <div>
+                  <h3 id="delete-event-heading" className="font-['Space_Grotesk'] font-bold text-base text-white">
+                    Delete Event from List?
+                  </h3>
+                  <div className="text-[11px] text-rose-300">{deleteTargetEvent.id}</div>
+                </div>
               </div>
-
               <button
                 type="button"
-                onClick={() => {
-                  cyberAudio.playClick();
-                  setIsListPaused((prev) => !prev);
-                }}
-                aria-pressed={isListPaused}
-                className={`min-h-[38px] px-3.5 py-1.5 rounded-xl font-mono text-xs font-bold border flex items-center gap-1.5 cursor-pointer transition-all ${
-                  isListPaused
-                    ? 'bg-amber-500/20 border-amber-400/50 text-amber-200'
-                    : 'bg-white/[0.04] border-white/15 text-slate-300 hover:text-white'
-                }`}
-                title="Pause live Firestore reads on extra rush-hour scanning phones"
+                onClick={() => setDeleteTargetEvent(null)}
+                aria-label="Cancel delete"
+                className="w-9 h-9 rounded-full bg-white/[0.05] border border-white/10 text-slate-400 hover:text-white flex items-center justify-center cursor-pointer"
               >
-                {isListPaused ? (
-                  <>
-                    <Play className="w-3.5 h-3.5 text-emerald-400" aria-hidden="true" />
-                    <span>RESUME LIVE LIST</span>
-                  </>
-                ) : (
-                  <>
-                    <Pause className="w-3.5 h-3.5 text-[#FFD700]" aria-hidden="true" />
-                    <span>PAUSE LIVE LIST</span>
-                  </>
-                )}
+                <X className="w-4 h-4" aria-hidden="true" />
               </button>
             </div>
 
-            {/* Filter, Client-Side Sort & Search */}
-            <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5 text-xs font-mono">
-              <div className="sm:col-span-5 relative">
-                <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" aria-hidden="true" />
+            <div className="p-3.5 rounded-xl bg-black/50 border border-white/10 text-xs text-slate-200 space-y-2">
+              <div>
+                Event: <strong className="text-[#FFD700]">{deleteTargetEvent.title}</strong>
+              </div>
+              <p className="text-[11px] text-slate-300 leading-relaxed">
+                Deleting removes the event from this dashboard list only; any recorded <code className="text-[#FFD700]">checkins</code> rows remain protected by Firestore rules unless purged directly in the Firebase Console.
+              </p>
+            </div>
+
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setDeleteTargetEvent(null)}
+                className="min-h-[40px] px-4 rounded-xl bg-white/[0.05] border border-white/15 text-slate-300 hover:text-white text-xs cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={isMutatingEvent}
+                onClick={handleConfirmDeleteEvent}
+                className="min-h-[40px] px-4 rounded-xl bg-rose-600 hover:bg-rose-500 text-white font-bold text-xs cursor-pointer disabled:opacity-50"
+              >
+                {isMutatingEvent ? 'DELETING...' : 'DELETE EVENT'}
+              </button>
+            </div>
+          </div>
+        )}
+      </ModalPortal>
+
+      {/* MODAL 3: EDIT COURSES & BLOCKS PRESETS */}
+      <ModalPortal
+        isOpen={isOptionsModalOpen}
+        onClose={() => setIsOptionsModalOpen(false)}
+        ariaLabelledBy="options-modal-heading"
+      >
+        <div className="glass-panel max-w-xl w-full p-6 rounded-3xl border border-[#FFD700]/35 bg-[#0c0618]/98 shadow-2xl space-y-4 font-mono">
+          <div className="flex items-center justify-between pb-3 border-b border-white/10">
+            <div>
+              <h3 id="options-modal-heading" className="font-['Space_Grotesk'] font-bold text-lg text-white">
+                EDIT COURSES &amp; BLOCKS
+              </h3>
+              <p className="text-[11px] text-slate-400">
+                Saved once in <code className="text-[#FFD700]">site_config/checkin_options</code> for quick manual check-in.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => setIsOptionsModalOpen(false)}
+              aria-label="Close courses and blocks editor"
+              className="w-9 h-9 rounded-full bg-white/[0.05] border border-white/10 text-slate-400 hover:text-white flex items-center justify-center cursor-pointer"
+            >
+              <X className="w-4 h-4" aria-hidden="true" />
+            </button>
+          </div>
+
+          {optionsError && (
+            <div role="alert" className="p-2.5 rounded-xl bg-rose-500/15 border border-rose-500/35 text-rose-200 text-xs">
+              {optionsError}
+            </div>
+          )}
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-xs">
+            {/* Courses */}
+            <div className="space-y-2.5">
+              <div className="font-bold text-[#FFD700]">COURSES ({draftCourses.length})</div>
+              <div className="flex gap-1.5">
                 <input
                   type="text"
-                  value={searchQuery}
-                  onChange={(e) => setSearchQuery(e.target.value)}
-                  aria-label="Search checked-in attendees"
-                  placeholder="Search ID, name, section..."
-                  className="glass-input w-full pl-9 pr-3 py-2 rounded-xl min-h-[40px]"
+                  maxLength={24}
+                  value={newCourseInput}
+                  onChange={(e) => setNewCourseInput(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      handleAddDraftOption('course');
+                    }
+                  }}
+                  placeholder="Add course (e.g. BSCS-SE)"
+                  className="glass-input flex-1 min-w-0 px-3 py-2 rounded-xl text-[11px]"
                 />
-              </div>
-
-              <div className="sm:col-span-3">
-                <select
-                  value={courseFilter}
-                  onChange={(e) => setCourseFilter(e.target.value)}
-                  aria-label="Filter by course"
-                  className="glass-input w-full px-2.5 py-2 rounded-xl bg-[#120a22] min-h-[40px]"
+                <button
+                  type="button"
+                  onClick={() => handleAddDraftOption('course')}
+                  className="px-3 rounded-xl btn-glass-gold font-bold cursor-pointer"
                 >
-                  {courses.map((c) => (
-                    <option key={c} value={c}>
-                      {c === 'ALL' ? 'All Courses' : c}
-                    </option>
-                  ))}
-                </select>
+                  Add
+                </button>
               </div>
+              <div className="flex flex-wrap gap-1.5 max-h-48 overflow-y-auto p-2 rounded-xl bg-black/40 border border-white/10">
+                {draftCourses.map((c) => (
+                  <span
+                    key={c}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[#6D28D9]/25 border border-purple-400/35 text-white text-[11px]"
+                  >
+                    <span>{c}</span>
+                    <button
+                      type="button"
+                      onClick={() => setDraftCourses((prev) => prev.filter((x) => x !== c))}
+                      aria-label={`Remove course ${c}`}
+                      className="text-slate-300 hover:text-rose-300 cursor-pointer"
+                    >
+                      <X className="w-3 h-3" aria-hidden="true" />
+                    </button>
+                  </span>
+                ))}
+              </div>
+            </div>
 
-              <div className="sm:col-span-4">
-                <select
-                  value={sortBy}
-                  onChange={(e) => setSortBy(e.target.value)}
-                  aria-label="Sort checked-in attendees"
-                  className="glass-input w-full px-2.5 py-2 rounded-xl bg-[#120a22] min-h-[40px]"
+            {/* Blocks */}
+            <div className="space-y-2.5">
+              <div className="font-bold text-[#FFD700]">BLOCKS / SECTIONS ({draftBlocks.length})</div>
+              <div className="flex gap-1.5">
+                <input
+                  type="text"
+                  maxLength={20}
+                  value={newBlockInput}
+                  onChange={(e) => setNewBlockInput(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      handleAddDraftOption('block');
+                    }
+                  }}
+                  placeholder="Add block (e.g. CS21)"
+                  className="glass-input flex-1 min-w-0 px-3 py-2 rounded-xl text-[11px]"
+                />
+                <button
+                  type="button"
+                  onClick={() => handleAddDraftOption('block')}
+                  className="px-3 rounded-xl btn-glass-gold font-bold cursor-pointer"
                 >
-                  <option value="newest">Sort: Newest First</option>
-                  <option value="oldest">Sort: Oldest First</option>
-                  <option value="name-asc">Sort: Name A-Z</option>
-                  <option value="name-desc">Sort: Name Z-A</option>
-                  <option value="student-id">Sort: Student ID</option>
-                </select>
+                  Add
+                </button>
+              </div>
+              <div className="flex flex-wrap gap-1.5 max-h-48 overflow-y-auto p-2 rounded-xl bg-black/40 border border-white/10">
+                {draftBlocks.map((b) => (
+                  <span
+                    key={b}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[#6D28D9]/25 border border-purple-400/35 text-white text-[11px]"
+                  >
+                    <span>{b}</span>
+                    <button
+                      type="button"
+                      onClick={() => setDraftBlocks((prev) => prev.filter((x) => x !== b))}
+                      aria-label={`Remove block ${b}`}
+                      className="text-slate-300 hover:text-rose-300 cursor-pointer"
+                    >
+                      <X className="w-3 h-3" aria-hidden="true" />
+                    </button>
+                  </span>
+                ))}
               </div>
             </div>
           </div>
 
-          {/* Live Attendance Table */}
-          <div className="glass-panel rounded-2xl border border-white/10 overflow-hidden">
-            {isListPaused && (
-              <div className="px-4 py-2 bg-amber-500/15 border-b border-amber-400/30 text-[11px] font-mono text-amber-200 flex items-center justify-between">
-                <span>Live listener paused (0 Firestore list reads while paused).</span>
-                <button
-                  type="button"
-                  onClick={() => setIsListPaused(false)}
-                  className="underline font-bold cursor-pointer"
-                >
-                  Resume
-                </button>
-              </div>
-            )}
-
-            {isLoadingAttendance && checkIns.length === 0 ? (
-              <div className="p-8 text-center text-xs font-mono text-slate-400">
-                Loading attendance for <strong className="text-[#FFD700]">{activeEvent?.id}</strong>...
-              </div>
-            ) : displayedCheckIns.length === 0 ? (
-              <div className="p-8 text-center text-xs font-mono text-slate-400">
-                No checked-in attendees match your filter yet.
-              </div>
-            ) : (
-              <div className="overflow-x-auto max-h-[460px] overflow-y-auto">
-                <table className="w-full text-left font-mono text-xs">
-                  <thead className="bg-white/[0.04] border-b border-white/10 text-slate-300 sticky top-0">
-                    <tr>
-                      <th className="px-3.5 py-3">STUDENT ID</th>
-                      <th className="px-3.5 py-3">FULL NAME</th>
-                      <th className="px-3.5 py-3">COURSE / SEC</th>
-                      <th className="px-3.5 py-3">CHECKED IN</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-white/[0.06]">
-                    {displayedCheckIns.map((row) => (
-                      <tr key={row.id} className="hover:bg-white/[0.02]">
-                        <td className="px-3.5 py-2.5 text-[#FFD700] font-bold whitespace-nowrap">
-                          {row.studentId}
-                        </td>
-                        <td className="px-3.5 py-2.5 text-white">
-                          <div>{row.name}</div>
-                          {row.role && row.role !== 'Attendee / Non-Member' && (
-                            <span className="text-[10px] text-purple-300">{row.role}</span>
-                          )}
-                        </td>
-                        <td className="px-3.5 py-2.5 text-slate-200 whitespace-nowrap">
-                          {row.course} • {row.section}
-                        </td>
-                        <td className="px-3.5 py-2.5 text-slate-400 whitespace-nowrap">
-                          <span>
-                            {formatTimeSafe(row?.checkedInAt)}
-                          </span>
-                          {row?.hasPendingWrites && (
-                            <span className="ml-1.5 text-[10px] text-amber-300">(queued)</span>
-                          )}
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            )}
+          <div className="flex justify-end gap-2 pt-3 border-t border-white/10 text-xs">
+            <button
+              type="button"
+              onClick={() => setIsOptionsModalOpen(false)}
+              className="min-h-[40px] px-4 rounded-xl bg-white/[0.05] border border-white/15 text-slate-300 hover:text-white cursor-pointer"
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              disabled={isSavingOptions}
+              onClick={handleSaveOptions}
+              className="min-h-[40px] px-5 rounded-xl btn-primary-purple font-bold text-white cursor-pointer disabled:opacity-50"
+            >
+              {isSavingOptions ? 'SAVING...' : 'SAVE PRESETS'}
+            </button>
           </div>
         </div>
-      </div>
+      </ModalPortal>
     </div>
   );
 }
