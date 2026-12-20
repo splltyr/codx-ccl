@@ -51,6 +51,11 @@ service cloud.firestore {
       allow read, write: if isAdmin();
     }
 
+    // Officer-only Cloudinary media configuration
+    match /site_config/media_config {
+      allow read, write: if isAdmin();
+    }
+
     // Optional single-read verification cache doc for verified member/officer badges
     match /metadata/valid_codes {
       allow read, write: if isAdmin();

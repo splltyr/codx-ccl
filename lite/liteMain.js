@@ -1,5 +1,6 @@
 import { firebaseData } from '../src/services/firebaseService';
 import { cyberAudio } from '../src/utils/audioSynth';
+import { renderPhotoInWindow } from '../src/utils/frameWindow';
 
 // Manifest-gated state mirrors (never seeded with hardcoded defaults)
 let articlesView = { items: [], loading: true, isCachedFallback: false, error: null };
@@ -7,6 +8,26 @@ let framesView = { items: [], loading: false, isCachedFallback: false, error: nu
 let teamView = { items: [], loading: true, isCachedFallback: false, error: null };
 let tracksView = { items: [], loading: true, isCachedFallback: false, error: null };
 let activeEventState = null;
+let activeEventError = null;
+
+// Dynamically measure fixed navbar height so top banners and anchors never sit behind it
+const topNavbarEl = document.querySelector('nav.navbar');
+function updateLiteNavHeight() {
+  if (!topNavbarEl) return;
+  const h = Math.ceil(topNavbarEl.getBoundingClientRect().height || 0);
+  if (h > 0) {
+    document.documentElement.style.setProperty('--lite-nav-height', `${h}px`);
+  }
+}
+updateLiteNavHeight();
+window.addEventListener('resize', updateLiteNavHeight, { passive: true });
+if (typeof ResizeObserver !== 'undefined' && topNavbarEl) {
+  const navObserver = new ResizeObserver(() => updateLiteNavHeight());
+  navObserver.observe(topNavbarEl);
+}
+if (document.fonts && typeof document.fonts.ready?.then === 'function') {
+  document.fonts.ready.then(updateLiteNavHeight).catch(() => {});
+}
 
 // Toast helper
 const toastEl = document.getElementById('lite-toast');
@@ -76,21 +97,58 @@ try {
 } catch {}
 
 const offlineBanner = document.getElementById('lite-offline-banner');
+const offlineTextEl = document.getElementById('lite-offline-text');
 const offlineRetryBtn = document.getElementById('lite-offline-retry');
+
 function syncOfflineBanner() {
   if (!offlineBanner) return;
-  offlineBanner.hidden = typeof navigator !== 'undefined' ? navigator.onLine : true;
+  const isBrowserOffline = typeof navigator !== 'undefined' && navigator.onLine === false;
+
+  if (isBrowserOffline) {
+    if (offlineTextEl) {
+      offlineTextEl.textContent =
+        'You are offline. Cached content shown where available; auto-retrying when signal returns.';
+    }
+    offlineBanner.hidden = false;
+    return;
+  }
+
+  // Only show a subtle retry notice while online if any sync actually errored or fell back
+  const hasSyncFailure = [articlesView, teamView, tracksView, framesView].some(
+    (view) => Boolean(view && (view.error || view.isCachedFallback))
+  ) || Boolean(activeEventError);
+
+  const anyLiveSuccess = [articlesView, teamView, tracksView].some(
+    (view) => Boolean(view && !view.loading && !view.error && !view.isCachedFallback)
+  );
+
+  if (hasSyncFailure && !anyLiveSuccess) {
+    if (offlineTextEl) {
+      offlineTextEl.textContent = "Some content couldn't refresh - tap Retry";
+    }
+    offlineBanner.hidden = false;
+    return;
+  }
+
+  offlineBanner.hidden = true;
 }
+
 syncOfflineBanner();
 window.addEventListener('offline', syncOfflineBanner);
 window.addEventListener('online', async () => {
   syncOfflineBanner();
   await firebaseData.retryPublicSync();
+  syncOfflineBanner();
 });
 if (offlineRetryBtn) {
   offlineRetryBtn.addEventListener('click', async () => {
-    await firebaseData.retryPublicSync();
-    syncOfflineBanner();
+    offlineRetryBtn.disabled = true;
+    try {
+      await firebaseData.retryPublicSync();
+    } finally {
+      offlineRetryBtn.disabled = false;
+      syncOfflineBanner();
+    }
   });
 }
 
@@ -175,9 +233,34 @@ function mapLiteLinkUrl(url) {
   return url;
 }
 
+let liteSavedScrollY = 0;
+let liteScrollLocked = false;
+
 function lockLiteBodyScroll(lock) {
-  document.body.style.overflow = lock ? 'hidden' : '';
-  document.documentElement.style.overflow = lock ? 'hidden' : '';
+  if (lock && !liteScrollLocked) {
+    liteSavedScrollY = window.scrollY || window.pageYOffset || 0;
+    document.documentElement.style.overflow = 'hidden';
+    document.body.style.overflow = 'hidden';
+    document.body.style.position = 'fixed';
+    document.body.style.top = `-${liteSavedScrollY}px`;
+    document.body.style.left = '0';
+    document.body.style.right = '0';
+    document.body.style.width = '100%';
+    liteScrollLocked = true;
+  } else if (!lock && liteScrollLocked) {
+    document.documentElement.style.overflow = '';
+    document.body.style.overflow = '';
+    document.body.style.position = '';
+    document.body.style.top = '';
+    document.body.style.left = '';
+    document.body.style.right = '';
+    document.body.style.width = '';
+    const prevBehavior = document.documentElement.style.scrollBehavior;
+    document.documentElement.style.scrollBehavior = 'auto';
+    window.scrollTo(0, liteSavedScrollY);
+    document.documentElement.style.scrollBehavior = prevBehavior;
+    liteScrollLocked = false;
+  }
 }
 
 function openLiteArticleReader(art) {
@@ -197,7 +280,7 @@ function openLiteArticleReader(art) {
 
   readerBody.innerHTML = `
     ${art.location ? `<div class="lite-event-location">VENUE: ${escapeHtml(art.location)}</div>` : ''}
-    ${art.imageUrl ? `<img src="${escapeHtml(art.imageUrl)}" alt="${escapeHtml(art.title || '')}" class="lite-article-reader-img" loading="lazy" onerror="this.style.display='none'">` : ''}
+    ${art.imageUrl ? `<img src="${escapeHtml(art.imageUrl)}" alt="${escapeHtml(art.title || '')}" class="lite-article-reader-img" loading="lazy" decoding="async" onerror="this.style.display='none'">` : ''}
     <div class="lite-article-reader-content">${escapeHtml(art.content || art.excerpt || '')}</div>
     ${
       tags.length > 0
@@ -471,46 +554,13 @@ function renderPfpCanvas() {
 
   ctx.clearRect(0, 0, size, size);
 
-  ctx.save();
-  ctx.beginPath();
-  ctx.arc(center, center, radius, 0, Math.PI * 2);
-  ctx.closePath();
-  ctx.clip();
-
-  ctx.fillStyle = '#050508';
-  ctx.fillRect(0, 0, size, size);
-
-  if (userImage) {
-    const imgAspect = userImage.width / Math.max(userImage.height, 1);
-    let baseW;
-    let baseH;
-    if (imgAspect > 1) {
-      baseH = radius * 2.15;
-      baseW = baseH * imgAspect;
-    } else {
-      baseW = radius * 2.15;
-      baseH = baseW / imgAspect;
-    }
-    const drawW = baseW * zoom;
-    const drawH = baseH * zoom;
-    const drawX = center - drawW / 2 + pan.x;
-    const drawY = center - drawH / 2 + pan.y;
-    ctx.drawImage(userImage, drawX, drawY, drawW, drawH);
-  } else {
-    ctx.strokeStyle = 'rgba(255, 255, 255, 0.1)';
-    ctx.lineWidth = 2;
-    ctx.stroke();
-
-    ctx.fillStyle = '#FFD700';
-    ctx.font = 'bold 14px JetBrains Mono, monospace';
-    ctx.textAlign = 'center';
-    ctx.fillText('[UPLOAD PHOTO]', center, center - 8);
-
-    ctx.fillStyle = '#A1A1AA';
-    ctx.font = '12px Outfit, sans-serif';
-    ctx.fillText('Click here or button below to choose photo', center, center + 16);
-  }
-  ctx.restore();
+  renderPhotoInWindow(ctx, size, {
+    userImage,
+    zoom,
+    pan,
+    frame: selectedFrame,
+    placeholderSubtitle: 'Click here or button below to choose photo'
+  });
 
   if (selectedFrame) {
     ctx.save();
@@ -823,17 +873,22 @@ if (canvas && fileInput && uploadBtn && downloadBtn) {
 
   downloadBtn.addEventListener('click', () => {
     renderPfpCanvas();
-    const dataUrl = canvas.toDataURL('image/png');
-    const link = document.createElement('a');
-    link.style.display = 'none';
-    link.href = dataUrl;
-    link.setAttribute('download', 'codx-pfp.png');
-    document.body.appendChild(link);
-    link.click();
-    setTimeout(() => document.body.removeChild(link), 100);
-    cyberAudio.playChime(783.99, 0.4);
-    setPfpStatus('Downloaded codx-pfp.png!');
-    showToast('Avatar downloaded as codx-pfp.png!');
+    try {
+      const dataUrl = canvas.toDataURL('image/png');
+      const link = document.createElement('a');
+      link.style.display = 'none';
+      link.href = dataUrl;
+      link.setAttribute('download', 'codx-pfp.png');
+      document.body.appendChild(link);
+      link.click();
+      setTimeout(() => document.body.removeChild(link), 100);
+      cyberAudio.playChime(783.99, 0.4);
+      setPfpStatus('Downloaded codx-pfp.png!');
+      showToast('Avatar downloaded as codx-pfp.png!');
+    } catch {
+      setPfpStatus('Export blocked: frame image host lacks CORS permission.');
+      showToast('Could not export PNG (image host blocks CORS export).');
+    }
   });
 }
 
@@ -888,7 +943,7 @@ function renderOfficerCard(m) {
   const safeName = m?.name || 'CODX Member';
   const cls = getOfficerBorderClass(m);
   const avatarHtml = m?.avatar
-    ? `<img src="${escapeHtml(m.avatar)}" alt="${escapeHtml(safeName)}" class="officer-avatar-thumb" onerror="this.style.display='none'">`
+    ? `<img src="${escapeHtml(m.avatar)}" alt="${escapeHtml(safeName)}" class="officer-avatar-thumb" loading="lazy" decoding="async" onerror="this.style.display='none'">`
     : '';
   const courseLine = m?.courseYear || m?.division || '';
   const links = [];
@@ -1191,6 +1246,7 @@ window.addEventListener('keydown', (e) => {
 firebaseData.subscribePublicCollection('articles', (state) => {
   articlesView = state;
   renderArticlesSection();
+  syncOfflineBanner();
 });
 
 firebaseData.subscribePublicCollection(
@@ -1204,6 +1260,7 @@ firebaseData.subscribePublicCollection(
     }
     renderFramesList();
     schedulePfpRender();
+    syncOfflineBanner();
   },
   { autoFetch: false }
 );
@@ -1211,16 +1268,20 @@ firebaseData.subscribePublicCollection(
 firebaseData.subscribePublicCollection('team', (state) => {
   teamView = state;
   renderDirectorySection();
+  syncOfflineBanner();
 });
 
 firebaseData.subscribePublicCollection('tracks', (state) => {
   tracksView = state;
   renderTrackOptions();
+  syncOfflineBanner();
 });
 
 firebaseData.subscribePublicActiveEvent((state) => {
   if (state && !state.loading) {
     activeEventState = state.data || null;
+    activeEventError = state.error || null;
     renderEventBanner();
+    syncOfflineBanner();
   }
 });

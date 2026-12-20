@@ -81,3 +81,11 @@ npx firebase-tools deploy --only firestore:rules,hosting
 ---
 
 Made for FEU Diliman students.
+
+## lite version
+for anyone working on the lite ver layout/css, the files are here:
+- `lite/index.html` (page markup)
+- `public/lite/src/css/mainpage.css` (styling and layout)
+- `lite/liteMain.js` (scripts, events, frames, leave this alone if you're only tweaking css)
+
+section order is already matched to the main site (home, events, about, programs, pfp frame, members, join), so keep that order as is.

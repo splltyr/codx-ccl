@@ -35,11 +35,15 @@ import { cyberAudio } from '../utils/audioSynth';
 import ModalPortal from './ModalPortal';
 import {
   parseEventPassQr,
-  exportCheckInsToCsv,
   normalizeStudentId,
   sanitizeQrField,
   sanitizeFirestoreId
 } from '../utils/eventPassUtils';
+import {
+  formatManilaTimestamp,
+  exportAttendanceCsv,
+  exportAttendanceXlsx
+} from '../admin/attendanceExport';
 
 export default function EventCheckInTab({ session, onShowToast }) {
   // Multi-event manager & public banner state
@@ -118,6 +122,7 @@ export default function EventCheckInTab({ session, onShowToast }) {
   const [sheetsConfig, setSheetsConfig] = useState(() => firebaseData.getSheetsMirrorConfig());
   const [showSheetsPanel, setShowSheetsPanel] = useState(false);
   const [isPushingSheets, setIsPushingSheets] = useState(false);
+  const [isExportingXlsx, setIsExportingXlsx] = useState(false);
 
   const scannerInstanceRef = useRef(null);
   const lastScanRef = useRef({ raw: '', at: 0 });
@@ -339,18 +344,18 @@ export default function EventCheckInTab({ session, onShowToast }) {
     };
   }, []);
 
-  const formatTimeSafe = (rawTs) => {
-    if (!rawTs) return 'Pending';
-    const d = new Date(rawTs);
-    if (Number.isNaN(d.getTime())) return 'Saved';
-    return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  const formatTimeSafe = (rawTs, isPending = false) => {
+    return formatManilaTimestamp(rawTs, isPending).time;
+  };
+
+  const formatDateSafe = (rawTs, isPending = false) => {
+    return formatManilaTimestamp(rawTs, isPending).date;
   };
 
   const formatSyncClock = (ms) => {
     if (!ms) return 'Never';
-    const d = new Date(ms);
-    if (Number.isNaN(d.getTime())) return 'Never';
-    return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+    const ts = formatManilaTimestamp(ms);
+    return ts.valid ? ts.time : 'Never';
   };
 
   // Shared check-in pipeline used by Camera QR, Raw QR, and Quick Manual Entry
@@ -937,8 +942,27 @@ export default function EventCheckInTab({ session, onShowToast }) {
             <span>{syncBadge.label}</span>
           </span>
 
-          <span className="text-slate-300">
-            Device Backup Log: <strong className="text-[#FFD700]">{walEntries.length}</strong> saved locally
+          <span className="text-slate-300 flex items-center gap-2">
+            <span>
+              Device Backup Log: <strong className="text-[#FFD700]">{walEntries.length}</strong> saved locally
+            </span>
+            {walEntries.length > 0 && (
+              <button
+                type="button"
+                onClick={() => {
+                  cyberAudio.playClick();
+                  const file = exportAttendanceCsv(walEntries, {
+                    id: `${selectedEventId || 'attendance'}-device-backup`,
+                    title: selectedEvent?.title || 'CODX Device Backup'
+                  });
+                  if (onShowToast) onShowToast(`Device backup CSV saved (${file}).`);
+                }}
+                className="underline text-[#FFD700] hover:text-white cursor-pointer"
+                title="Download local device WAL backup CSV with Asia/Manila timestamps"
+              >
+                Backup CSV
+              </button>
+            )}
           </span>
 
           {pendingWalCount > 0 && isOnline && (
@@ -1588,70 +1612,123 @@ export default function EventCheckInTab({ session, onShowToast }) {
                 </span>
               </div>
 
-              {/* Headcount, Sync Now, Export CSV, and Pause Live List */}
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex flex-wrap items-center gap-2">
-                  <div className="px-3.5 py-2 rounded-xl bg-[#6D28D9]/25 border border-[#FFD700]/40 font-mono text-xs">
-                    <span className="text-slate-300">CHECKED IN: </span>
-                    <strong className="text-[#FFD700] text-sm">{checkIns.length}</strong>
+              {/* Headcount, Sync Now, Export Excel / CSV, and Pause Live List */}
+              {(() => {
+                const isFilteredView = searchQuery.trim() !== '' || courseFilter !== 'ALL';
+                const exportRows = displayedCheckIns.length > 0
+                  ? displayedCheckIns
+                  : (isFilteredView ? [] : walEntries);
+                const eventExportMeta = selectedEvent || { id: selectedEventId || 'attendance', title: selectedEventId || 'CODX Event' };
+                const scopeNote = isFilteredView
+                  ? `Filtered view (${exportRows.length})`
+                  : `All attendees (${exportRows.length})`;
+
+                return (
+                  <div className="space-y-1.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <div className="px-3.5 py-2 rounded-xl bg-[#6D28D9]/25 border border-[#FFD700]/40 font-mono text-xs">
+                          <span className="text-slate-300">CHECKED IN: </span>
+                          <strong className="text-[#FFD700] text-sm">{checkIns.length}</strong>
+                        </div>
+
+                        <button
+                          type="button"
+                          disabled={isManualSyncing || !selectedEventId}
+                          onClick={() => {
+                            cyberAudio.playClick();
+                            triggerServerCheckInRefresh(selectedEventId, true);
+                          }}
+                          className="min-h-[38px] px-3 py-1.5 rounded-xl bg-white/[0.04] hover:bg-white/[0.1] border border-white/15 text-slate-200 hover:text-[#FFD700] font-mono text-xs font-bold flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                        >
+                          <RefreshCw className={`w-3.5 h-3.5 text-[#FFD700] ${isManualSyncing ? 'animate-spin' : ''}`} aria-hidden="true" />
+                          <span>{isManualSyncing ? 'SYNCING...' : 'SYNC NOW'}</span>
+                        </button>
+
+                        <button
+                          type="button"
+                          disabled={isExportingXlsx || exportRows.length === 0}
+                          onClick={async () => {
+                            if (isExportingXlsx || exportRows.length === 0) return;
+                            cyberAudio.playClick();
+                            setIsExportingXlsx(true);
+                            try {
+                              const file = await exportAttendanceXlsx(exportRows, eventExportMeta);
+                              cyberAudio.playChime(659, 0.25);
+                              if (onShowToast) onShowToast(`Excel exported: ${file}`);
+                            } catch (err) {
+                              console.error('[CODX XLSX Export]', err);
+                              if (onShowToast) onShowToast(err?.message || 'Excel export failed. Try CSV fallback.');
+                            } finally {
+                              setIsExportingXlsx(false);
+                            }
+                          }}
+                          title={`Export styled 2-sheet Excel workbook (${scopeNote})`}
+                          className="min-h-[38px] px-3.5 py-1.5 rounded-xl bg-[#FFD700] hover:bg-[#ffe44d] text-[#0a0414] font-mono text-xs font-extrabold flex items-center gap-1.5 shadow-[0_0_16px_rgba(255,215,0,0.28)] transition-all active:scale-[0.98] cursor-pointer disabled:opacity-50"
+                        >
+                          {isExportingXlsx ? (
+                            <>
+                              <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
+                              <span>Generating...</span>
+                            </>
+                          ) : (
+                            <>
+                              <FileSpreadsheet className="w-3.5 h-3.5" aria-hidden="true" />
+                              <span>Export Excel (.xlsx)</span>
+                            </>
+                          )}
+                        </button>
+
+                        <button
+                          type="button"
+                          disabled={exportRows.length === 0}
+                          onClick={() => {
+                            cyberAudio.playClick();
+                            const file = exportAttendanceCsv(exportRows, eventExportMeta);
+                            if (onShowToast) onShowToast(`CSV exported: ${file}`);
+                          }}
+                          title={`Download UTF-8 CSV (${scopeNote})`}
+                          className="min-h-[38px] px-3 py-1.5 rounded-xl btn-glass-gold font-mono text-xs font-bold flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                        >
+                          <Download className="w-3.5 h-3.5 text-[#FFD700]" aria-hidden="true" />
+                          <span>CSV</span>
+                        </button>
+                      </div>
+
+                      <button
+                        type="button"
+                        onClick={() => {
+                          cyberAudio.playClick();
+                          setIsListPaused((prev) => !prev);
+                        }}
+                        aria-pressed={isListPaused}
+                        className={`min-h-[38px] px-3 py-1.5 rounded-xl font-mono text-xs font-bold border flex items-center gap-1.5 cursor-pointer transition-all ${
+                          isListPaused
+                            ? 'bg-amber-500/20 border-amber-400/50 text-amber-200'
+                            : 'bg-white/[0.04] border-white/15 text-slate-300 hover:text-white'
+                        }`}
+                        title="Pause live Firestore reads on extra rush-hour scanning phones"
+                      >
+                        {isListPaused ? (
+                          <>
+                            <Play className="w-3.5 h-3.5 text-emerald-400" aria-hidden="true" />
+                            <span>RESUME LIVE LIST</span>
+                          </>
+                        ) : (
+                          <>
+                            <Pause className="w-3.5 h-3.5 text-[#FFD700]" aria-hidden="true" />
+                            <span>PAUSE LIVE LIST</span>
+                          </>
+                        )}
+                      </button>
+                    </div>
+
+                    <div className="text-[10px] font-mono text-slate-400">
+                      Export scope: <strong className="text-slate-200">{scopeNote}</strong> • Timezone: Asia/Manila (12h)
+                    </div>
                   </div>
-
-                  <button
-                    type="button"
-                    disabled={isManualSyncing || !selectedEventId}
-                    onClick={() => {
-                      cyberAudio.playClick();
-                      triggerServerCheckInRefresh(selectedEventId, true);
-                    }}
-                    className="min-h-[38px] px-3 py-1.5 rounded-xl bg-white/[0.04] hover:bg-white/[0.1] border border-white/15 text-slate-200 hover:text-[#FFD700] font-mono text-xs font-bold flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
-                  >
-                    <RefreshCw className={`w-3.5 h-3.5 text-[#FFD700] ${isManualSyncing ? 'animate-spin' : ''}`} aria-hidden="true" />
-                    <span>{isManualSyncing ? 'SYNCING...' : 'SYNC NOW'}</span>
-                  </button>
-
-                  <button
-                    type="button"
-                    disabled={displayedCheckIns.length === 0 && walEntries.length === 0}
-                    onClick={() => {
-                      cyberAudio.playClick();
-                      const rows = displayedCheckIns.length > 0 ? displayedCheckIns : walEntries;
-                      exportCheckInsToCsv(rows, selectedEvent?.id || 'attendance');
-                      if (onShowToast) onShowToast('Backup CSV downloaded!');
-                    }}
-                    className="min-h-[38px] px-3.5 py-1.5 rounded-xl btn-glass-gold font-mono text-xs font-bold flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
-                  >
-                    <Download className="w-3.5 h-3.5 text-[#FFD700]" aria-hidden="true" />
-                    <span>EXPORT CSV</span>
-                  </button>
-                </div>
-
-                <button
-                  type="button"
-                  onClick={() => {
-                    cyberAudio.playClick();
-                    setIsListPaused((prev) => !prev);
-                  }}
-                  aria-pressed={isListPaused}
-                  className={`min-h-[38px] px-3 py-1.5 rounded-xl font-mono text-xs font-bold border flex items-center gap-1.5 cursor-pointer transition-all ${
-                    isListPaused
-                      ? 'bg-amber-500/20 border-amber-400/50 text-amber-200'
-                      : 'bg-white/[0.04] border-white/15 text-slate-300 hover:text-white'
-                  }`}
-                  title="Pause live Firestore reads on extra rush-hour scanning phones"
-                >
-                  {isListPaused ? (
-                    <>
-                      <Play className="w-3.5 h-3.5 text-emerald-400" aria-hidden="true" />
-                      <span>RESUME LIVE LIST</span>
-                    </>
-                  ) : (
-                    <>
-                      <Pause className="w-3.5 h-3.5 text-[#FFD700]" aria-hidden="true" />
-                      <span>PAUSE LIVE LIST</span>
-                    </>
-                  )}
-                </button>
-              </div>
+                );
+              })()}
 
               {/* Filter, Client-Side Sort & Search */}
               <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5 text-xs font-mono">
@@ -1755,13 +1832,21 @@ export default function EventCheckInTab({ session, onShowToast }) {
                           <td className="px-3.5 py-2.5 text-slate-200 whitespace-nowrap">
                             {row.course} • {row.section}
                           </td>
-                          <td className="px-3.5 py-2.5 text-slate-400 whitespace-nowrap">
-                            <span>{formatTimeSafe(row?.checkedInAt)}</span>
-                            {row?.hasPendingWrites && (
-                              <span className="ml-1.5 text-[10px] px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-200 border border-amber-400/35">
-                                Syncing...
-                              </span>
-                            )}
+                          <td
+                            className="px-3.5 py-2.5 text-slate-300 whitespace-nowrap"
+                            title={`${formatTimeSafe(row?.checkedInAt || row?.clientCheckedInAt, !row?.checkedInAt && !row?.clientCheckedInAt && row?.hasPendingWrites)} (${formatDateSafe(row?.checkedInAt || row?.clientCheckedInAt, !row?.checkedInAt && !row?.clientCheckedInAt && row?.hasPendingWrites)})`}
+                          >
+                            <div className="leading-tight">
+                              <span>{formatTimeSafe(row?.checkedInAt || row?.clientCheckedInAt, !row?.checkedInAt && !row?.clientCheckedInAt && row?.hasPendingWrites)}</span>
+                              {row?.hasPendingWrites && (
+                                <span className="ml-1.5 text-[10px] px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-200 border border-amber-400/35">
+                                  Syncing...
+                                </span>
+                              )}
+                            </div>
+                            <div className="text-[10px] text-slate-500">
+                              {formatDateSafe(row?.checkedInAt || row?.clientCheckedInAt, !row?.checkedInAt && !row?.clientCheckedInAt && row?.hasPendingWrites)}
+                            </div>
                           </td>
                         </tr>
                       ))}

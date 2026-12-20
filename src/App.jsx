@@ -127,7 +127,7 @@ export default function App() {
   };
 
   return (
-    <div className="relative min-h-screen bg-transparent text-slate-100 font-['Outfit',sans-serif] selection:bg-[#6D28D9] selection:text-white">
+    <div className="relative min-h-screen overflow-x-clip bg-transparent text-slate-100 font-['Outfit',sans-serif] selection:bg-[#6D28D9] selection:text-white">
       {/* rocket launch intro animation */}
       <AnimatePresence>
         {showRocketIntro && (
@@ -154,7 +154,7 @@ export default function App() {
       <Navbar onOpenJoinModal={handleOpenJoinModal} />
 
       {/* dextron mascot fixed in bottom right */}
-      <div className="fixed bottom-6 right-6 z-40 pointer-events-auto">
+      <div className="fixed bottom-4 right-3 sm:bottom-6 sm:right-6 z-40 pointer-events-auto max-w-[calc(100%-1.5rem)]">
         <SkeletalMascot />
       </div>
 
@@ -189,7 +189,7 @@ export default function App() {
       {showLiteSuggestion && (
         <div
           role="status"
-          className="fixed bottom-6 left-6 z-[60] max-w-xs p-3.5 rounded-2xl bg-[#0e071c]/95 border border-[#FFD700]/45 shadow-[0_8px_30px_rgba(0,0,0,0.75)] backdrop-blur-xl text-xs font-mono space-y-2.5"
+          className="fixed bottom-4 left-3 sm:bottom-6 sm:left-6 z-[60] w-80 max-w-[calc(100vw-1.5rem)] p-3.5 rounded-2xl bg-[#0e071c]/95 border border-[#FFD700]/45 shadow-[0_8px_30px_rgba(0,0,0,0.75)] backdrop-blur-xl text-xs font-mono space-y-2.5"
         >
           <div className="text-slate-200 leading-relaxed">
             Lower frame rate detected. Switch to <span className="text-[#FFD700] font-bold">CODX Lite</span> for smoother performance?
@@ -222,7 +222,7 @@ export default function App() {
         <div
           role="status"
           aria-live="polite"
-          className="fixed bottom-28 right-6 z-50 flex items-center gap-3 px-4 py-3 rounded-2xl bg-[#0e071c]/95 border border-[#8B5CF6]/50 shadow-[0_0_30px_rgba(139,92,246,0.3)] backdrop-blur-xl animate-bounce-subtle"
+          className="fixed bottom-28 right-3 sm:right-6 z-50 max-w-[calc(100vw-1.5rem)] flex items-center gap-3 px-4 py-3 rounded-2xl bg-[#0e071c]/95 border border-[#8B5CF6]/50 shadow-[0_0_30px_rgba(139,92,246,0.3)] backdrop-blur-xl animate-bounce-subtle"
         >
           <span className="w-2 h-2 rounded-full bg-emerald-400 animate-ping inline-block" aria-hidden="true" />
           <span className="text-xs font-mono font-semibold text-slate-200">

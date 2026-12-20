@@ -205,7 +205,8 @@ const CANVAS_STYLE = {
   position: 'fixed',
   top: 0,
   left: 0,
-  width: '100vw',
+  width: '100%',
+  maxWidth: '100%',
   height: '100vh',
   zIndex: -1,
   pointerEvents: 'none',
@@ -220,7 +221,8 @@ const READING_VEIL_STYLE = {
   position: 'fixed',
   top: 0,
   left: 0,
-  width: '100vw',
+  width: '100%',
+  maxWidth: '100%',
   height: '100vh',
   zIndex: -1,
   pointerEvents: 'none',
@@ -232,7 +234,8 @@ const FALLBACK_STYLE = {
   position: 'fixed',
   top: 0,
   left: 0,
-  width: '100vw',
+  width: '100%',
+  maxWidth: '100%',
   height: '100vh',
   zIndex: -1,
   pointerEvents: 'none',
@@ -1521,6 +1524,25 @@ export default function ChristmasSpaceBackground() {
     };
 
     let isCancelled = false;
+    let isContextLost = false;
+
+    const handleContextLost = (event) => {
+      event.preventDefault();
+      isContextLost = true;
+      cancelAnimationFrame(animationFrameId);
+    };
+
+    const handleContextRestored = () => {
+      isContextLost = false;
+      if (!isCancelled) {
+        lastTime = performance.now();
+        animationFrameId = requestAnimationFrame(animate);
+      }
+    };
+
+    canvas.addEventListener('webglcontextlost', handleContextLost, false);
+    canvas.addEventListener('webglcontextrestored', handleContextRestored, false);
+
     const bootScene = async () => {
       // Precompile WebGL shaders behind the intro overlay so the first frame does not stall on iOS WebKit
       if (typeof renderer.compileAsync === 'function') {
@@ -1530,7 +1552,7 @@ export default function ChristmasSpaceBackground() {
           // continue cleanly if driver doesn't support async shader compile
         }
       }
-      if (isCancelled) return;
+      if (isCancelled || isContextLost) return;
       setIsCompiled(true);
       lastTime = performance.now();
       animationFrameId = requestAnimationFrame(animate);
@@ -1540,6 +1562,8 @@ export default function ChristmasSpaceBackground() {
     return () => {
       isCancelled = true;
       cancelAnimationFrame(animationFrameId);
+      canvas.removeEventListener('webglcontextlost', handleContextLost, false);
+      canvas.removeEventListener('webglcontextrestored', handleContextRestored, false);
       window.removeEventListener('scroll', handleScroll);
       window.removeEventListener('resize', handleResize);
       disposables.forEach((item) => {

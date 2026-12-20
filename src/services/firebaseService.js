@@ -26,6 +26,7 @@ import {
   setPersistence,
   browserSessionPersistence
 } from 'firebase/auth';
+import { readFramesFromIdb, writeFramesToIdb } from '../utils/frameCacheIdb';
 
 const ADMIN_EMAIL = 'codxadmin@codx-fb513.web.app';
 const CACHE_SCHEMA_VERSION = 3;
@@ -198,9 +199,11 @@ class FirebaseDataService {
       LEGACY_STORAGE_KEYS.forEach((key) => {
         localStorage.removeItem(key);
       });
+      // Frames moved to IndexedDB; remove any legacy localStorage copy so quota stays clean
+      localStorage.removeItem(STORAGE_KEYS.FRAMES);
       // Also purge any v3 cache entries whose schemaVersion doesn't match
       Object.values(STORAGE_KEYS).forEach((key) => {
-        if (!key.startsWith('codx_cache_v3_')) return;
+        if (!key.startsWith('codx_cache_v3_') || key === STORAGE_KEYS.FRAMES) return;
         const raw = localStorage.getItem(key);
         if (!raw) return;
         try {
@@ -259,9 +262,26 @@ class FirebaseDataService {
     });
   }
 
+  async _readCollectionCache(colKey, storageKey) {
+    if (colKey === 'frames') {
+      return readFramesFromIdb(CACHE_SCHEMA_VERSION);
+    }
+    return this._readVersionedCache(storageKey);
+  }
+
+  async _writeCollectionCache(colKey, storageKey, payload) {
+    if (colKey === 'frames') {
+      return writeFramesToIdb(CACHE_SCHEMA_VERSION, payload);
+    }
+    return this._writeVersionedCache(storageKey, payload);
+  }
+
   _safeGetLocalAdminList(key) {
     if (Array.isArray(this._memCache[key])) {
       return this._memCache[key];
+    }
+    if (key === STORAGE_KEYS.FRAMES) {
+      return [];
     }
     const cached = this._readVersionedCache(key);
     return cached && Array.isArray(cached.items) ? cached.items : [];
@@ -269,6 +289,13 @@ class FirebaseDataService {
 
   _safeSetLocalAdminList(key, items, version = null) {
     this._memCache[key] = items;
+    if (key === STORAGE_KEYS.FRAMES) {
+      writeFramesToIdb(CACHE_SCHEMA_VERSION, {
+        version: version != null ? version : null,
+        items
+      }).catch(() => { });
+      return;
+    }
     if (key === STORAGE_KEYS.APPLICATIONS) {
       try {
         localStorage.setItem(key, JSON.stringify({ schemaVersion: CACHE_SCHEMA_VERSION, syncedAt: Date.now(), items }));
@@ -427,7 +454,7 @@ class FirebaseDataService {
     const run = (async () => {
       try {
         const manifest = await this.ensurePublicManifest(forceRefresh);
-        const cached = this._readVersionedCache(meta.storageKey);
+        const cached = await this._readCollectionCache(colKey, meta.storageKey);
 
         if (!manifest.ok) {
           if (cached && Array.isArray(cached.items)) {
@@ -489,7 +516,7 @@ class FirebaseDataService {
           }))
         );
 
-        const written = this._writeVersionedCache(meta.storageKey, {
+        const written = await this._writeCollectionCache(colKey, meta.storageKey, {
           version: manifest.exists && typeof manifestVersion === 'number' ? manifestVersion : null,
           items
         });
@@ -505,7 +532,7 @@ class FirebaseDataService {
         this._emitPublicState(colKey);
         return this._publicState[colKey];
       } catch (err) {
-        const cached = this._readVersionedCache(meta.storageKey);
+        const cached = await this._readCollectionCache(colKey, meta.storageKey);
         if (cached && Array.isArray(cached.items)) {
           this._publicState[colKey] = {
             items: cached.items,
@@ -807,7 +834,7 @@ class FirebaseDataService {
     if (overlayUrl && overlayUrl.startsWith('data:image/')) {
       overlayUrl = await this.optimizeImageDataUrl(overlayUrl, {
         maxDim: 600,
-        maxChars: 210000,
+        maxChars: 200000,
         keepAlpha: true
       });
     }
@@ -835,6 +862,32 @@ class FirebaseDataService {
     this._safeSetLocalAdminList(STORAGE_KEYS.FRAMES, updated);
     this.listeners.frames.forEach((cb) => cb(updated));
     return newFrame;
+  }
+
+  async updateFrame(id, data) {
+    const current = this.getLocalFrames();
+    const patch = { ...data };
+    if (patch.overlayUrl && String(patch.overlayUrl).startsWith('data:image/')) {
+      patch.overlayUrl = await this.optimizeImageDataUrl(patch.overlayUrl, {
+        maxDim: 600,
+        maxChars: 200000,
+        keepAlpha: true
+      });
+    }
+    const updated = current.map((f) => (f.id === id ? this._cleanDoc({ ...f, ...patch }) : f));
+    if (this.isFirebaseReady && this.db) {
+      try {
+        const target = updated.find((f) => f.id === id) || this._cleanDoc(patch);
+        await setDoc(doc(this.db, 'frames', id), target, { merge: true });
+        await this._bumpManifest({ framesVersion: Date.now() });
+      } catch (err) {
+        this._reportSyncError('Update frame', err);
+        throw err;
+      }
+    }
+    this._safeSetLocalAdminList(STORAGE_KEYS.FRAMES, updated);
+    this.listeners.frames.forEach((cb) => cb(updated));
+    return true;
   }
 
   async deleteFrame(id) {

@@ -557,7 +557,7 @@ export default function RocketIntroSequence({ onComplete }) {
             className="w-36 sm:w-48 mb-2"
           >
             <img
-              src="/assets/mascot-default.png"
+              src="/assets/mascot-default.webp"
               alt="Dextron welcoming Tamaraw"
               className="w-full h-auto object-contain filter drop-shadow-[0_0_30px_rgba(255,215,0,0.6)]"
             />

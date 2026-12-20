@@ -117,7 +117,7 @@ export default function CommunityEvents() {
   };
 
   return (
-    <section id="events" className="relative py-20 sm:py-28 z-10">
+    <section id="events" className="relative py-20 sm:py-28 z-10 overflow-x-clip">
       <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
 
         {/* Section Header */}
@@ -356,6 +356,7 @@ export default function CommunityEvents() {
                         src={article.imageUrl}
                         alt={safeTitle}
                         loading="lazy"
+                        decoding="async"
                         onError={() => setBrokenImages((prev) => ({ ...prev, [article.id]: true }))}
                         className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500"
                       />
@@ -524,11 +525,14 @@ export default function CommunityEvents() {
                 </button>
               </div>
 
-              {activeArticleModal.imageUrl && (
+              {activeArticleModal.imageUrl && !brokenImages[activeArticleModal.id] && (
                 <div className="rounded-2xl overflow-hidden mb-5 border border-white/10 bg-black/70 flex items-center justify-center">
                   <img
                     src={activeArticleModal.imageUrl}
                     alt={activeArticleModal.title}
+                    loading="lazy"
+                    decoding="async"
+                    onError={() => setBrokenImages((prev) => ({ ...prev, [activeArticleModal.id]: true }))}
                     className="max-h-80 w-full object-contain"
                   />
                 </div>

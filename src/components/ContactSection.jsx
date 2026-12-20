@@ -146,7 +146,7 @@ I consent and grant permission for my application details to be processed by COD
   };
 
   return (
-    <section id="contact" className="relative py-28 z-10 border-t border-white/[0.06]" aria-labelledby="contact-heading">
+    <section id="contact" className="relative py-28 z-10 border-t border-white/[0.06] overflow-x-clip" aria-labelledby="contact-heading">
       <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
         
         {/* Section Header */}
@@ -477,6 +477,8 @@ I consent and grant permission for my application details to be processed by COD
               <img 
                 src="/images/CODX.png" 
                 alt="CODX Official Emblem" 
+                loading="lazy"
+                decoding="async"
                 className="w-full h-full object-contain filter drop-shadow-[0_2px_8px_rgba(109,40,217,0.35)]"
               />
             </div>

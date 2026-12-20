@@ -189,7 +189,7 @@ export default function DextronPong({ onClose }) {
 
   return (
     <div
-      className="w-[262px] max-w-[calc(100vw-2rem)] p-2.5 rounded-2xl bg-[#0e071c]/95 border border-[#FFD700]/45 shadow-[0_12px_36px_rgba(0,0,0,0.85)] backdrop-blur-xl mb-2.5"
+      className="w-[262px] max-w-[calc(100vw-1.5rem)] p-2.5 rounded-2xl bg-[#0e071c]/95 border border-[#FFD700]/45 shadow-[0_12px_36px_rgba(0,0,0,0.85)] backdrop-blur-xl mb-2.5"
       role="region"
       aria-label="Dextron Pong Minigame"
     >

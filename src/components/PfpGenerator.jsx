@@ -13,6 +13,7 @@ import {
 } from 'lucide-react';
 import { firebaseData } from '../services/firebaseService';
 import { cyberAudio } from '../utils/audioSynth';
+import { renderPhotoInWindow } from '../utils/frameWindow';
 
 export default function PfpGenerator({ onShowToast }) {
   const [framesState, setFramesState] = useState({
@@ -233,54 +234,19 @@ export default function PfpGenerator({ onShowToast }) {
     const ctx = canvas.getContext('2d');
     const size = canvas.width;
     const center = size / 2;
-    const radius = size * 0.40; // 240px circle radius
+    const radius = size * 0.40; // fallback ring radius for non-overlay built-in frames
 
     // 1. Clear
     ctx.clearRect(0, 0, size, size);
 
-    // 2. Clip User Photo in Circle
-    ctx.save();
-    ctx.beginPath();
-    ctx.arc(center, center, radius, 0, Math.PI * 2);
-    ctx.closePath();
-    ctx.clip();
-
-    // Solid matte black background container (#050508)
-    ctx.fillStyle = '#050508';
-    ctx.fillRect(0, 0, size, size);
-
-    if (userImage) {
-      const imgAspect = userImage.width / userImage.height;
-      let baseW, baseH;
-      if (imgAspect > 1) {
-        baseH = radius * 2.15;
-        baseW = baseH * imgAspect;
-      } else {
-        baseW = radius * 2.15;
-        baseH = baseW / imgAspect;
-      }
-      const drawW = baseW * zoom;
-      const drawH = baseH * zoom;
-      const drawX = center - drawW / 2 + pan.x;
-      const drawY = center - drawH / 2 + pan.y;
-
-      ctx.drawImage(userImage, drawX, drawY, drawW, drawH);
-    } else {
-      // Solid matte black placeholder state with subtle upload guide
-      ctx.strokeStyle = 'rgba(255, 255, 255, 0.08)';
-      ctx.lineWidth = 2;
-      ctx.stroke();
-
-      ctx.fillStyle = '#FFD700';
-      ctx.font = 'bold 13px JetBrains Mono, monospace';
-      ctx.textAlign = 'center';
-      ctx.fillText('[UPLOAD PHOTO]', center, center - 8);
-
-      ctx.fillStyle = '#A1A1AA';
-      ctx.font = '11px Outfit, sans-serif';
-      ctx.fillText('Click below to select your avatar', center, center + 14);
-    }
-    ctx.restore();
+    // 2. Render & clip User Photo inside selected frame's photoWindow (or legacy circle)
+    renderPhotoInWindow(ctx, size, {
+      userImage,
+      zoom,
+      pan,
+      frame: selectedFrame,
+      placeholderSubtitle: 'Click below to select your avatar'
+    });
 
     // 3. Draw Frame Overlay
     if (selectedFrame) {
@@ -416,22 +382,26 @@ export default function PfpGenerator({ onShowToast }) {
     const canvas = canvasRef.current;
     if (!canvas) return;
     cyberAudio.playClick();
-    const dataUrl = canvas.toDataURL('image/png');
-    const link = document.createElement('a');
-    link.style.display = 'none';
-    link.href = dataUrl;
-    link.setAttribute('download', 'codx-pfp.png');
-    document.body.appendChild(link);
-    link.click();
-    setTimeout(() => {
-      document.body.removeChild(link);
-    }, 100);
-    cyberAudio.playChime(880, 0.4);
-    if (onShowToast) onShowToast('Avatar downloaded as codx-pfp.png!');
+    try {
+      const dataUrl = canvas.toDataURL('image/png');
+      const link = document.createElement('a');
+      link.style.display = 'none';
+      link.href = dataUrl;
+      link.setAttribute('download', 'codx-pfp.png');
+      document.body.appendChild(link);
+      link.click();
+      setTimeout(() => {
+        document.body.removeChild(link);
+      }, 100);
+      cyberAudio.playChime(880, 0.4);
+      if (onShowToast) onShowToast('Avatar downloaded as codx-pfp.png!');
+    } catch {
+      if (onShowToast) onShowToast('Could not export PNG: selected frame image host blocks CORS export.');
+    }
   };
 
   return (
-    <section ref={sectionRef} id="pfp-forge" className="relative py-28 z-10 border-t border-white/[0.06]">
+    <section ref={sectionRef} id="pfp-forge" className="relative py-28 z-10 border-t border-white/[0.06] overflow-x-clip">
       <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
         
         {/* Section Header */}
@@ -464,7 +434,7 @@ export default function PfpGenerator({ onShowToast }) {
             whileInView={{ opacity: 1, x: 0 }}
             viewport={{ once: true, margin: '-50px' }}
             transition={{ duration: 0.5, ease: [0.16, 1, 0.3, 1] }}
-            className="lg:col-span-6 flex flex-col items-center"
+            className="lg:col-span-6 flex flex-col items-center min-w-0"
           >
             <div className="glass-panel p-6 sm:p-8 rounded-3xl border border-white/10 w-full flex flex-col items-center">
               

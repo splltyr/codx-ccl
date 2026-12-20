@@ -1,18 +1,39 @@
 import { useEffect } from 'react';
 import { createPortal } from 'react-dom';
 
-// Reference counter ensures nested or back-to-back modals restore scroll cleanly
+// Reference counter ensures nested or back-to-back modals restore scroll cleanly (including iOS WebKit)
 let activeModalLocks = 0;
-let savedBodyOverflow = '';
+let savedScrollY = 0;
 let savedHtmlOverflow = '';
+let savedBodyStyles = {
+  overflow: '',
+  position: '',
+  top: '',
+  left: '',
+  right: '',
+  width: '',
+};
 
 function acquireBodyScrollLock() {
   if (typeof document === 'undefined') return () => {};
   if (activeModalLocks === 0) {
-    savedBodyOverflow = document.body.style.overflow;
+    savedScrollY = window.scrollY || window.pageYOffset || 0;
     savedHtmlOverflow = document.documentElement.style.overflow;
-    document.body.style.overflow = 'hidden';
+    savedBodyStyles = {
+      overflow: document.body.style.overflow,
+      position: document.body.style.position,
+      top: document.body.style.top,
+      left: document.body.style.left,
+      right: document.body.style.right,
+      width: document.body.style.width,
+    };
     document.documentElement.style.overflow = 'hidden';
+    document.body.style.overflow = 'hidden';
+    document.body.style.position = 'fixed';
+    document.body.style.top = `-${savedScrollY}px`;
+    document.body.style.left = '0';
+    document.body.style.right = '0';
+    document.body.style.width = '100%';
   }
   activeModalLocks += 1;
 
@@ -22,8 +43,17 @@ function acquireBodyScrollLock() {
     released = true;
     activeModalLocks = Math.max(0, activeModalLocks - 1);
     if (activeModalLocks === 0) {
-      document.body.style.overflow = savedBodyOverflow;
       document.documentElement.style.overflow = savedHtmlOverflow;
+      document.body.style.overflow = savedBodyStyles.overflow;
+      document.body.style.position = savedBodyStyles.position;
+      document.body.style.top = savedBodyStyles.top;
+      document.body.style.left = savedBodyStyles.left;
+      document.body.style.right = savedBodyStyles.right;
+      document.body.style.width = savedBodyStyles.width;
+      const prevBehavior = document.documentElement.style.scrollBehavior;
+      document.documentElement.style.scrollBehavior = 'auto';
+      window.scrollTo(0, savedScrollY);
+      document.documentElement.style.scrollBehavior = prevBehavior;
     }
   };
 }

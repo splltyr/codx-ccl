@@ -127,7 +127,7 @@ export default function WhatWeDo() {
   };
 
   return (
-    <section id="tracks" className="relative py-20 sm:py-28 z-10">
+    <section id="tracks" className="relative py-20 sm:py-28 z-10 overflow-x-clip">
       <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
         
         {/* Section Header */}

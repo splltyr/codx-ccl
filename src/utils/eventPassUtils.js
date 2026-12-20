@@ -136,7 +136,8 @@ export function loadLocalEventPass() {
 export function exportCheckInsToCsv(checkIns, eventTitle = 'event') {
   const esc = (val) => {
     const s = String(val == null ? '' : val);
-    return `"${s.replace(/"/g, '""')}"`;
+    const safe = /^[=+\-@\t\r]/.test(s) ? `'${s}` : s;
+    return `"${safe.replace(/"/g, '""')}"`;
   };
   const headers = ['Student ID', 'Full Name', 'Course', 'Section', 'Affiliation', 'Source', 'Scanned By', 'Checked In At'];
   const rows = (checkIns || []).map((row) => [

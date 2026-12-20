@@ -22,10 +22,24 @@ import {
   Eye,
   EyeOff,
   QrCode,
-  ArrowLeft
+  ArrowLeft,
+  Settings,
+  Link,
+  CheckCircle
 } from 'lucide-react';
 import { GithubIcon, LinkedinIcon, FacebookIcon } from './BrandIcons';
 import { firebaseData } from '../services/firebaseService';
+import {
+  DEFAULT_MEDIA_CONFIG,
+  extractCloudName,
+  fetchOrAutoInitMediaConfig,
+  saveMediaConfig,
+  testCloudinaryConnection,
+  uploadAdminImage,
+  migrateLegacyBase64Images
+} from '../admin/cloudinaryService';
+import FrameWindowEditor from '../admin/FrameWindowEditor';
+import { DEFAULT_PHOTO_WINDOW, normalizePhotoWindow } from '../utils/frameWindow';
 import { cyberAudio } from '../utils/audioSynth';
 import ModalPortal from './ModalPortal';
 
@@ -62,8 +76,28 @@ export default function AdminPortal({ isOpen = true, onClose, onShowToast, stand
   const articleFileInputRef = useRef(null);
   const memberFileInputRef = useRef(null);
 
-  // Tab 1: Event Frame Form State
+  // Tab 1: Event Frame Form + Cloudinary Settings State
   const [isPublishingFrame, setIsPublishingFrame] = useState(false);
+  const [isUploadingFrame, setIsUploadingFrame] = useState(false);
+  const [frameUploadInfo, setFrameUploadInfo] = useState(null);
+  const [frameInputMode, setFrameInputMode] = useState('upload'); // 'upload' | 'url'
+  const [editingFrame, setEditingFrame] = useState(null);
+  const [frameToDelete, setFrameToDelete] = useState(null);
+  const [isDeletingFrame, setIsDeletingFrame] = useState(false);
+  const [mediaConfig, setMediaConfig] = useState(() => ({
+    cloudName: extractCloudName(DEFAULT_MEDIA_CONFIG.cloudName),
+    uploadPreset: DEFAULT_MEDIA_CONFIG.uploadPreset
+  }));
+  const [mediaInputCloudName, setMediaInputCloudName] = useState(DEFAULT_MEDIA_CONFIG.cloudName);
+  const [mediaInputPreset, setMediaInputPreset] = useState(DEFAULT_MEDIA_CONFIG.uploadPreset);
+  const [mediaDrawerOpen, setMediaDrawerOpen] = useState(false);
+  const [mediaBusy, setMediaBusy] = useState(''); // '' | 'loading' | 'saving' | 'testing' | 'migrating'
+  const [mediaFeedback, setMediaFeedback] = useState(null);
+  const [migrationProgress, setMigrationProgress] = useState(null);
+  const [isUploadingArticleImg, setIsUploadingArticleImg] = useState(false);
+  const [articleUploadNote, setArticleUploadNote] = useState(null);
+  const [isUploadingAvatar, setIsUploadingAvatar] = useState(false);
+  const [memberUploadNote, setMemberUploadNote] = useState(null);
   const [frameForm, setFrameForm] = useState({
     title: '',
     event: 'FEU Diliman Tech Fest',
@@ -71,7 +105,9 @@ export default function AdminPortal({ isOpen = true, onClose, onShowToast, stand
     accentColor: '#8B5CF6',
     styleType: 'custom-png',
     overlayUrl: '',
-    description: ''
+    public_id: '',
+    description: '',
+    photoWindow: { ...DEFAULT_PHOTO_WINDOW }
   });
 
   // Tab 2: Article & Event Form State + @FEUD.CODX Batch Importer
@@ -151,6 +187,33 @@ export default function AdminPortal({ isOpen = true, onClose, onShowToast, stand
     };
   }, [session, isOpen, standalone]);
 
+  // Auto-load & auto-initialize Cloudinary media_config when authenticated officer opens /admin
+  useEffect(() => {
+    if (!session || (!isOpen && !standalone)) {
+      return undefined;
+    }
+    let cancelled = false;
+    (async () => {
+      try {
+        const cfg = await fetchOrAutoInitMediaConfig();
+        if (cancelled) return;
+        const resolvedName = extractCloudName(cfg?.cloudName || '');
+        const resolvedPreset = cfg?.uploadPreset || DEFAULT_MEDIA_CONFIG.uploadPreset;
+        setMediaConfig({ cloudName: resolvedName, uploadPreset: resolvedPreset });
+        setMediaInputCloudName(resolvedName);
+        setMediaInputPreset(resolvedPreset);
+        if (!resolvedName) {
+          setMediaDrawerOpen(true);
+        }
+      } catch {
+        // fallback already handled cleanly inside fetchOrAutoInitMediaConfig
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [session, isOpen, standalone]);
+
   // auth
   const handleLogin = async (e) => {
     e.preventDefault();
@@ -177,34 +240,135 @@ export default function AdminPortal({ isOpen = true, onClose, onShowToast, stand
     if (onShowToast) onShowToast('Signed out of Admin Dashboard.');
   };
 
-  // frame upload & crud (600x600 transparent WebP <= ~155 KB for Spark egress safety)
+  // frame upload & crud (Cloudinary unsigned preset + 600x600 transparent WebP <= 150 KB)
+  const handleSaveMediaSettings = async (e) => {
+    if (e) e.preventDefault();
+    cyberAudio.playClick();
+    setMediaFeedback(null);
+    setMediaBusy('saving');
+    try {
+      const saved = await saveMediaConfig({
+        cloudName: mediaInputCloudName,
+        uploadPreset: mediaInputPreset
+      });
+      setMediaConfig(saved);
+      setMediaInputCloudName(saved.cloudName);
+      setMediaInputPreset(saved.uploadPreset);
+      setMediaFeedback({ ok: true, text: `Saved ${saved.cloudName} / ${saved.uploadPreset} to Firestore.` });
+      cyberAudio.playChime(659, 0.25);
+      if (onShowToast) onShowToast(`Cloudinary configured: ${saved.cloudName}`);
+    } catch (err) {
+      setMediaFeedback({ ok: false, text: err?.message || 'Could not save Cloudinary settings.' });
+    } finally {
+      setMediaBusy('');
+    }
+  };
+
+  const handleTestMediaSettings = async () => {
+    cyberAudio.playClick();
+    setMediaFeedback(null);
+    setMediaBusy('testing');
+    try {
+      const candidateName = extractCloudName(mediaInputCloudName) || mediaConfig.cloudName;
+      const candidatePreset = String(mediaInputPreset || mediaConfig.uploadPreset || DEFAULT_MEDIA_CONFIG.uploadPreset).trim();
+      const res = await testCloudinaryConnection({
+        cloudName: candidateName,
+        uploadPreset: candidatePreset
+      });
+      setMediaFeedback({
+        ok: true,
+        text: `Connected! Unsigned preset "${candidatePreset}" accepted test upload (${res.publicId}).`
+      });
+      cyberAudio.playChime(784, 0.25);
+    } catch (err) {
+      setMediaFeedback({
+        ok: false,
+        text: err?.message || 'Cloudinary preset test failed.'
+      });
+    } finally {
+      setMediaBusy('');
+    }
+  };
+
+  const legacyBase64Count =
+    frames.filter((f) => String(f?.overlayUrl || '').startsWith('data:image/')).length +
+    articles.filter((a) => String(a?.imageUrl || '').startsWith('data:image/')).length +
+    team.filter((m) => String(m?.avatar || '').startsWith('data:image/')).length;
+
+  const handleMigrateLegacyImages = async () => {
+    cyberAudio.playClick();
+    setMediaFeedback(null);
+    setMigrationProgress(null);
+    setMediaBusy('migrating');
+    try {
+      const result = await migrateLegacyBase64Images(mediaConfig, (prog) => {
+        setMigrationProgress(prog);
+      });
+      setMigrationProgress(null);
+      if (result.totalFound === 0) {
+        setMediaFeedback({ ok: true, text: 'All frames, articles, and avatars are already clean (0 legacy base64 strings found).' });
+        if (onShowToast) onShowToast('0 legacy base64 images left to migrate.');
+      } else {
+        const mbFreed = (result.freedBytes / (1024 * 1024)).toFixed(2);
+        const kbFreed = Math.round(result.freedBytes / 1024);
+        const freedLabel = result.freedBytes >= 1024 * 1024 ? `~${mbFreed} MB` : `~${kbFreed} KB`;
+        const summary = `Migrated ${result.migrated}/${result.totalFound} images - freed ${freedLabel} from Firestore.${result.failed > 0 ? ` (${result.failed} failed)` : ''}`;
+        setMediaFeedback({
+          ok: result.failed === 0,
+          text: result.errors.length > 0 ? `${summary} First error: ${result.errors[0]}` : summary
+        });
+        cyberAudio.playChime(659, 0.35);
+        if (onShowToast) onShowToast(summary);
+      }
+    } catch (err) {
+      setMigrationProgress(null);
+      setMediaFeedback({ ok: false, text: err?.message || 'Legacy base64 migration failed.' });
+    } finally {
+      setMediaBusy('');
+    }
+  };
+
   const handleFrameFileUpload = async (e) => {
     const file = e.target.files && e.target.files[0];
     if (!file) return;
 
     cyberAudio.playClick();
-    const optimized = await firebaseData.optimizeImageDataUrl(file, {
-      maxDim: 600,
-      maxChars: 210000,
-      keepAlpha: true
-    });
-    e.target.value = '';
-    if (!optimized) {
-      if (onShowToast) onShowToast('Could not load PNG/WebP file. Please try another image.');
-      return;
+    setIsUploadingFrame(true);
+    setFrameUploadInfo(null);
+    try {
+      const res = await uploadAdminImage(file, 'frame', mediaConfig, file.name);
+      const kb = Math.max(1, Math.round(res.byteSize / 1024));
+      setFrameForm((prev) => ({
+        ...prev,
+        overlayUrl: res.url,
+        public_id: res.publicId || '',
+        styleType: 'custom-png'
+      }));
+      setFrameUploadInfo({
+        source: res.source === 'cloudinary' ? 'cloudinary' : 'base64',
+        kb,
+        dims: `${res.width}x${res.height}`,
+        publicId: res.publicId || '',
+        warning: res.warning || ''
+      });
+      if (res.source === 'cloudinary') {
+        cyberAudio.playChime(659, 0.25);
+        if (onShowToast) onShowToast(`Uploaded transparent WebP to Cloudinary (~${kb} KB)!`);
+      } else if (onShowToast) {
+        onShowToast(res.warning || `Loaded compressed WebP (~${kb} KB).`);
+      }
+    } catch (err) {
+      console.error('[CODX Frame Upload]', err);
+      if (onShowToast) onShowToast(err?.message || 'Could not process frame image.');
+    } finally {
+      e.target.value = '';
+      setIsUploadingFrame(false);
     }
-    setFrameForm((prev) => ({
-      ...prev,
-      overlayUrl: optimized,
-      styleType: 'custom-png'
-    }));
-    const approxKb = Math.round((optimized.length * 0.75) / 1024);
-    if (onShowToast) onShowToast(`Custom overlay loaded (~${approxKb} KB optimized WebP)!`);
   };
 
   const handleAddFrame = async (e) => {
     e.preventDefault();
-    if (isPublishingFrame) return;
+    if (isPublishingFrame || isUploadingFrame) return;
     cyberAudio.playClick();
 
     if (!frameForm.title.trim()) {
@@ -212,21 +376,38 @@ export default function AdminPortal({ isOpen = true, onClose, onShowToast, stand
       return;
     }
 
+    const trimmedOverlay = String(frameForm.overlayUrl || '').trim();
+    if (frameInputMode === 'url' && trimmedOverlay && !/^https?:\/\//i.test(trimmedOverlay)) {
+      if (onShowToast) onShowToast('Image URL must start with https:// or http://.');
+      return;
+    }
+
     setIsPublishingFrame(true);
     try {
-      await firebaseData.addFrame({
+      const framePayload = {
         ...frameForm,
+        overlayUrl: trimmedOverlay,
         title: frameForm.title.trim(),
         event: frameForm.event.trim() || 'FEU Diliman Event',
         badge: frameForm.badge.trim() || 'EVENT 2026',
-        accentColor: frameForm.accentColor || '#8B5CF6'
-      });
-      cyberAudio.playChime(659.25, 0.35);
-      if (onShowToast) onShowToast('Event frame published to PFP Generator!');
+        accentColor: frameForm.accentColor || '#8B5CF6',
+        photoWindow: normalizePhotoWindow(frameForm.photoWindow)
+      };
 
+      if (editingFrame) {
+        await firebaseData.updateFrame(editingFrame.id, framePayload);
+        if (onShowToast) onShowToast('Frame & photo window updated!');
+      } else {
+        await firebaseData.addFrame(framePayload);
+        if (onShowToast) onShowToast('Event frame published to PFP Generator!');
+      }
+
+      cyberAudio.playChime(659.25, 0.35);
       if (frameFileInputRef.current) {
         frameFileInputRef.current.value = '';
       }
+      setEditingFrame(null);
+      setFrameUploadInfo(null);
       setFrameForm({
         title: '',
         event: 'FEU Diliman Tech Fest',
@@ -234,51 +415,89 @@ export default function AdminPortal({ isOpen = true, onClose, onShowToast, stand
         accentColor: '#a855f7',
         styleType: 'custom-png',
         overlayUrl: '',
-        description: ''
+        public_id: '',
+        description: '',
+        photoWindow: { ...DEFAULT_PHOTO_WINDOW }
       });
     } catch (err) {
       console.error('Publish frame error:', err);
-      if (onShowToast) onShowToast('Failed to publish frame. Please try a smaller PNG.');
+      if (onShowToast) onShowToast(err?.message || 'Failed to publish frame.');
     } finally {
       setIsPublishingFrame(false);
     }
   };
 
-  const handleDeleteFrame = async (id, title) => {
-    if (window.confirm(`Delete official frame "${title}"?`)) {
-      cyberAudio.playClick();
-      await firebaseData.deleteFrame(id);
-      if (onShowToast) onShowToast('Frame removed from active pool.');
+  const confirmDeleteFrame = async () => {
+    if (!frameToDelete || isDeletingFrame) return;
+    setIsDeletingFrame(true);
+    cyberAudio.playClick();
+    try {
+      await firebaseData.deleteFrame(frameToDelete.id);
+      setFrameToDelete(null);
+      if (onShowToast) onShowToast('Frame removed from CODX website.');
+    } catch (err) {
+      if (onShowToast) onShowToast(err?.message || 'Failed to delete frame.');
+    } finally {
+      setIsDeletingFrame(false);
     }
   };
 
-  // articles & dispatches
+  // articles & dispatches (960px max width WebP <= 130 KB via Cloudinary)
   const handleArticleImageUpload = async (e) => {
     const file = e.target.files && e.target.files[0];
     if (!file) return;
 
     cyberAudio.playClick();
-    const optimized = await firebaseData.optimizeImageDataUrl(file, {
-      maxDim: 1100,
-      maxChars: 680000,
-      keepAlpha: false
-    });
-    e.target.value = '';
-    if (optimized) {
+    setIsUploadingArticleImg(true);
+    setArticleUploadNote(null);
+    try {
+      const res = await uploadAdminImage(file, 'article', mediaConfig, file.name);
+      const kb = Math.max(1, Math.round(res.byteSize / 1024));
       setArticleForm((prev) => ({
         ...prev,
-        imageUrl: optimized
+        imageUrl: res.url,
+        imagePublicId: res.publicId || ''
       }));
-      if (onShowToast) onShowToast('Article image uploaded!');
+      setArticleUploadNote({
+        ok: res.source === 'cloudinary',
+        text:
+          res.source === 'cloudinary'
+            ? `Hosted on Cloudinary (${res.width}x${res.height} WebP, ~${kb} KB)`
+            : res.warning || `Using compressed base64 fallback (~${kb} KB)`
+      });
+      if (res.source === 'cloudinary') {
+        cyberAudio.playChime(659, 0.25);
+        if (onShowToast) onShowToast(`Cover pubmat uploaded to Cloudinary (~${kb} KB WebP)!`);
+      } else if (onShowToast) {
+        onShowToast(res.warning || 'Saved compressed base64 fallback.');
+      }
+    } catch (err) {
+      console.error('[CODX Article Image Upload]', err);
+      setArticleUploadNote({ ok: false, text: err?.message || 'Failed to upload cover image.' });
+      if (onShowToast) onShowToast(err?.message || 'Could not process cover image.');
+    } finally {
+      e.target.value = '';
+      setIsUploadingArticleImg(false);
     }
   };
 
   const handleSaveArticle = async (e) => {
     e.preventDefault();
+    if (isUploadingArticleImg) return;
     cyberAudio.playClick();
+
+    let resolvedImageUrl = String(articleForm.imageUrl || '').trim();
+    let resolvedPublicId = articleForm.imagePublicId || '';
+    if (resolvedImageUrl.startsWith('data:image/') && extractCloudName(mediaConfig.cloudName)) {
+      const uploaded = await uploadAdminImage(resolvedImageUrl, 'article', mediaConfig, 'pasted-cover.webp');
+      resolvedImageUrl = uploaded.url;
+      resolvedPublicId = uploaded.publicId || '';
+    }
 
     const payload = {
       ...articleForm,
+      imageUrl: resolvedImageUrl,
+      imagePublicId: resolvedPublicId,
       tags: typeof articleForm.tags === 'string'
         ? articleForm.tags.split(',').map(t => t.trim()).filter(Boolean)
         : articleForm.tags
@@ -286,13 +505,14 @@ export default function AdminPortal({ isOpen = true, onClose, onShowToast, stand
 
     if (editingArticle) {
       await firebaseData.updateArticle(editingArticle.id, payload);
-      if (onShowToast) onShowToast('Article / Event updated in Firestore.');
+      if (onShowToast) onShowToast('Article / Event updated and public manifest bumped.');
     } else {
       await firebaseData.addArticle(payload);
       if (onShowToast) onShowToast('New article / event published to Main & Lite sites!');
     }
 
     setEditingArticle(null);
+    setArticleUploadNote(null);
     setArticleForm(DEFAULT_ARTICLE_FORM);
   };
 
@@ -320,40 +540,69 @@ export default function AdminPortal({ isOpen = true, onClose, onShowToast, stand
   };
 
   const handleDeleteArticle = async (id, title) => {
-    if (window.confirm(`Delete article "${title}"?`)) {
+    if (window.confirm(`Delete article "${title}"?\n\nNote: This removes the post from the website immediately. Old uploaded images can be cleaned up manually in Cloudinary Media Library if desired.`)) {
       cyberAudio.playClick();
       await firebaseData.deleteArticle(id);
       if (onShowToast) onShowToast('Article deleted.');
     }
   };
 
-  // team roster
+  // team roster (240x240 center-cropped square WebP <= 25 KB via Cloudinary)
   const handleMemberAvatarUpload = async (e) => {
     const file = e.target.files && e.target.files[0];
     if (!file) return;
 
     cyberAudio.playClick();
-    const optimized = await firebaseData.optimizeImageDataUrl(file, {
-      maxDim: 512,
-      maxChars: 450000,
-      keepAlpha: true
-    });
-    e.target.value = '';
-    if (optimized) {
+    setIsUploadingAvatar(true);
+    setMemberUploadNote(null);
+    try {
+      const res = await uploadAdminImage(file, 'avatar', mediaConfig, file.name);
+      const kb = Math.max(1, Math.round(res.byteSize / 1024));
       setMemberForm((prev) => ({
         ...prev,
-        avatar: optimized
+        avatar: res.url,
+        avatarPublicId: res.publicId || ''
       }));
-      if (onShowToast) onShowToast('Officer avatar loaded!');
+      setMemberUploadNote({
+        ok: res.source === 'cloudinary',
+        text:
+          res.source === 'cloudinary'
+            ? `Hosted on Cloudinary (240x240 square WebP, ~${kb} KB)`
+            : res.warning || `Using compressed base64 fallback (~${kb} KB)`
+      });
+      if (res.source === 'cloudinary') {
+        cyberAudio.playChime(659, 0.25);
+        if (onShowToast) onShowToast(`Avatar uploaded to Cloudinary (240x240 WebP, ~${kb} KB)!`);
+      } else if (onShowToast) {
+        onShowToast(res.warning || 'Saved compressed base64 fallback.');
+      }
+    } catch (err) {
+      console.error('[CODX Avatar Upload]', err);
+      setMemberUploadNote({ ok: false, text: err?.message || 'Failed to upload avatar.' });
+      if (onShowToast) onShowToast(err?.message || 'Could not process avatar image.');
+    } finally {
+      e.target.value = '';
+      setIsUploadingAvatar(false);
     }
   };
 
   const handleSaveMember = async (e) => {
     e.preventDefault();
+    if (isUploadingAvatar) return;
     cyberAudio.playClick();
+
+    let resolvedAvatar = String(memberForm.avatar || '').trim();
+    let resolvedAvatarPublicId = memberForm.avatarPublicId || '';
+    if (resolvedAvatar.startsWith('data:image/') && extractCloudName(mediaConfig.cloudName)) {
+      const uploaded = await uploadAdminImage(resolvedAvatar, 'avatar', mediaConfig, 'pasted-avatar.webp');
+      resolvedAvatar = uploaded.url;
+      resolvedAvatarPublicId = uploaded.publicId || '';
+    }
 
     const payload = {
       ...memberForm,
+      avatar: resolvedAvatar,
+      avatarPublicId: resolvedAvatarPublicId,
       tags: typeof memberForm.tags === 'string'
         ? memberForm.tags.split(',').map(t => t.trim()).filter(Boolean)
         : memberForm.tags
@@ -368,6 +617,7 @@ export default function AdminPortal({ isOpen = true, onClose, onShowToast, stand
     }
 
     setEditingMember(null);
+    setMemberUploadNote(null);
     setMemberForm({
       name: '',
       role: '',
@@ -380,12 +630,13 @@ export default function AdminPortal({ isOpen = true, onClose, onShowToast, stand
       facebook: '',
       website: '',
       avatar: '',
+      avatarPublicId: '',
       tags: 'CODX, Officer'
     });
   };
 
   const handleDeleteMember = async (id, name) => {
-    if (window.confirm(`Remove officer "${name}" from directory?`)) {
+    if (window.confirm(`Remove officer "${name}" from directory?\n\nNote: Replacing or deleting removes them from the site right away; old uploaded files can be cleaned up manually in Cloudinary Media Library if desired.`)) {
       cyberAudio.playClick();
       await firebaseData.deleteTeamMember(id);
       if (onShowToast) onShowToast('Officer removed.');
@@ -682,177 +933,469 @@ export default function AdminPortal({ isOpen = true, onClose, onShowToast, stand
               </Suspense>
             )}
 
-            {/* TAB 1: EVENT FRAMES TAB (Upload custom PNG frame overlay files directly) */}
+            {/* TAB 1: EVENT FRAMES TAB (Cloudinary unsigned upload + backup URL toggle) */}
             {activeTab === 'frames' && (
-              <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+              <div className="space-y-5">
 
-                {/* Upload Form */}
-                <div className="lg:col-span-5 glass-card p-5 sm:p-6 rounded-2xl border border-white/10">
-                  <h4 className="font-mono text-xs font-bold text-white mb-4 flex items-center gap-2">
-                    <Plus className="w-4 h-4 text-purple-400" aria-hidden="true" />
-                    UPLOAD CUSTOM EVENT FRAME OVERLAY
-                  </h4>
-
-                  <form onSubmit={handleAddFrame} className="space-y-4 text-xs font-mono">
-
-                    {/* Direct PNG File Upload Input */}
-                    <div>
-                      <label className="text-slate-300 block mb-1.5 font-medium">
-                        CUSTOM PNG / WEBP FRAME OVERLAY FILE:
-                      </label>
-                      <input
-                        ref={frameFileInputRef}
-                        type="file"
-                        accept="image/png, image/webp"
-                        onChange={handleFrameFileUpload}
-                        className="hidden"
-                        id="frame-file-upload"
-                      />
-                      <button
-                        type="button"
-                        onClick={() => frameFileInputRef.current?.click()}
-                        className="w-full min-h-[44px] py-2 px-3 rounded-xl bg-white/[0.04] hover:bg-white/[0.08] border border-white/10 text-slate-200 hover:text-white flex items-center justify-center gap-2 transition-all active:scale-[0.98]"
+                {/* Cloudinary Status & Settings Drawer (Officer-only, stored in site_config/media_config) */}
+                <div className="glass-card p-4 sm:p-5 rounded-2xl border border-white/10">
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <span
+                        className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full font-mono text-[11px] font-bold border ${
+                          mediaConfig.cloudName
+                            ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
+                            : 'bg-amber-500/15 text-amber-300 border-amber-500/30'
+                        }`}
                       >
-                        <Upload className="w-4 h-4 text-purple-400" aria-hidden="true" />
-                        <span>{frameForm.overlayUrl ? 'CHANGE OVERLAY FILE' : 'CHOOSE PNG / WEBP FILE (TRANSPARENT)'}</span>
-                      </button>
+                        <CheckCircle className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                        <span className="truncate">
+                          {mediaConfig.cloudName
+                            ? `CONNECTED: ${mediaConfig.cloudName} / ${mediaConfig.uploadPreset}`
+                            : 'SETUP NEEDED: Enter Cloud Name'}
+                        </span>
+                      </span>
+                      {mediaBusy === 'loading' && (
+                        <span className="text-[11px] font-mono text-slate-400">Loading config...</span>
+                      )}
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        cyberAudio.playClick();
+                        setMediaDrawerOpen((prev) => !prev);
+                      }}
+                      className="min-h-[38px] px-3 py-1.5 rounded-xl bg-white/[0.04] hover:bg-white/[0.08] border border-white/10 text-xs font-mono text-slate-200 flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <Settings className="w-3.5 h-3.5 text-purple-300" aria-hidden="true" />
+                      <span>{mediaDrawerOpen ? 'HIDE CLOUDINARY SETTINGS' : 'CLOUDINARY SETTINGS'}</span>
+                    </button>
+                  </div>
+
+                  {!mediaConfig.cloudName && (
+                    <p className="mt-2.5 text-xs font-mono text-amber-200/90 leading-relaxed">
+                      Enter your Cloudinary Cloud Name below (or paste a snippet like <code className="text-amber-300">cloud_name: 'abc123'</code> or <code className="text-amber-300">https://res.cloudinary.com/abc123/...</code>) to store lightweight frame URLs instead of base64 in Firestore.
+                    </p>
+                  )}
+
+                  {mediaDrawerOpen && (
+                    <form onSubmit={handleSaveMediaSettings} className="mt-4 pt-4 border-t border-white/10 space-y-3 text-xs font-mono">
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                        <div className="min-w-0">
+                          <label htmlFor="cloudinary-cloud-name" className="text-slate-300 block mb-1">
+                            CLOUD NAME (UNSIGNED):
+                          </label>
+                          <input
+                            id="cloudinary-cloud-name"
+                            type="text"
+                            value={mediaInputCloudName}
+                            onChange={(e) => setMediaInputCloudName(e.target.value)}
+                            placeholder="e.g. your-cloud-name or res.cloudinary.com/your-cloud-name"
+                            className="glass-input w-full px-3 py-2 rounded-xl min-h-[42px]"
+                          />
+                        </div>
+                        <div className="min-w-0">
+                          <label htmlFor="cloudinary-preset" className="text-slate-300 block mb-1">
+                            UPLOAD PRESET (UNSIGNED):
+                          </label>
+                          <input
+                            id="cloudinary-preset"
+                            type="text"
+                            value={mediaInputPreset}
+                            onChange={(e) => setMediaInputPreset(e.target.value)}
+                            placeholder="your_unsigned_preset"
+                            className="glass-input w-full px-3 py-2 rounded-xl min-h-[42px]"
+                          />
+                        </div>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-2.5">
+                        <button
+                          type="submit"
+                          disabled={mediaBusy === 'saving' || mediaBusy === 'testing' || mediaBusy === 'migrating'}
+                          className="min-h-[40px] px-4 py-2 rounded-xl btn-primary-purple font-bold cursor-pointer disabled:opacity-50"
+                        >
+                          {mediaBusy === 'saving' ? 'SAVING...' : 'SAVE SETTINGS'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={handleTestMediaSettings}
+                          disabled={mediaBusy === 'saving' || mediaBusy === 'testing' || mediaBusy === 'migrating'}
+                          className="min-h-[40px] px-4 py-2 rounded-xl bg-white/[0.05] hover:bg-white/[0.1] border border-white/15 text-slate-200 font-bold cursor-pointer disabled:opacity-50"
+                        >
+                          {mediaBusy === 'testing' ? 'TESTING...' : 'TEST CONNECTION'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={handleMigrateLegacyImages}
+                          disabled={mediaBusy === 'saving' || mediaBusy === 'testing' || mediaBusy === 'migrating' || !mediaConfig.cloudName}
+                          className="min-h-[40px] px-4 py-2 rounded-xl bg-[#FFD700]/15 hover:bg-[#FFD700]/25 border border-[#FFD700]/45 text-[#FFD700] font-bold cursor-pointer disabled:opacity-50"
+                        >
+                          {mediaBusy === 'migrating'
+                            ? migrationProgress
+                              ? `MIGRATING ${migrationProgress.current}/${migrationProgress.total}...`
+                              : 'SCANNING...'
+                            : `MIGRATE BASE64 IMAGES TO CLOUDINARY${legacyBase64Count > 0 ? ` (${legacyBase64Count})` : ''}`}
+                        </button>
+                      </div>
+
+                      <div className="text-[11px] text-slate-400 leading-relaxed">
+                        Unsigned browser uploads only (never paste an API secret). Replacing or deleting an image updates Firestore immediately and bumps <code className="text-purple-300">site_config/public_manifest</code>; old orphaned files can be cleaned up manually in Cloudinary Media Library if desired.
+                      </div>
+
+                      {mediaBusy === 'migrating' && migrationProgress && (
+                        <div className="p-2.5 rounded-xl border border-purple-400/35 bg-purple-500/10 text-[11px] text-purple-200 truncate">
+                          Uploading ({migrationProgress.current}/{migrationProgress.total}) from {migrationProgress.collection}: {migrationProgress.label}
+                        </div>
+                      )}
+
+                      {mediaFeedback && (
+                        <div
+                          className={`p-2.5 rounded-xl border text-[11px] break-words ${
+                            mediaFeedback.ok
+                              ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-300'
+                              : 'bg-rose-500/10 border-rose-500/30 text-rose-300'
+                          }`}
+                        >
+                          {mediaFeedback.text}
+                        </div>
+                      )}
+                    </form>
+                  )}
+                </div>
+
+                <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+
+                  {/* Upload Form */}
+                  <div className="lg:col-span-5 glass-card p-5 sm:p-6 rounded-2xl border border-white/10 min-w-0">
+                    <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
+                      <h4 className="font-mono text-xs font-bold text-white flex items-center gap-2">
+                        <Plus className="w-4 h-4 text-purple-400 shrink-0" aria-hidden="true" />
+                        <span>{editingFrame ? 'EDIT EVENT FRAME & WINDOW' : 'UPLOAD CUSTOM EVENT FRAME'}</span>
+                      </h4>
+                      {editingFrame && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setEditingFrame(null);
+                            setFrameUploadInfo(null);
+                            setFrameForm({
+                              title: '',
+                              event: 'FEU Diliman Tech Fest',
+                              badge: 'EVENT 2026',
+                              accentColor: '#8B5CF6',
+                              styleType: 'custom-png',
+                              overlayUrl: '',
+                              public_id: '',
+                              description: '',
+                              photoWindow: { ...DEFAULT_PHOTO_WINDOW }
+                            });
+                          }}
+                          className="text-[11px] font-mono text-amber-300 hover:underline cursor-pointer"
+                        >
+                          Cancel Edit
+                        </button>
+                      )}
+
+                      <div className="flex items-center gap-1 p-1 rounded-xl bg-black/40 border border-white/10 text-[10px] font-mono">
+                        <button
+                          type="button"
+                          onClick={() => setFrameInputMode('upload')}
+                          className={`px-2.5 py-1 rounded-lg transition-colors cursor-pointer ${
+                            frameInputMode === 'upload'
+                              ? 'bg-purple-600/80 text-white font-bold'
+                              : 'text-slate-400 hover:text-white'
+                          }`}
+                        >
+                          FILE UPLOAD
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setFrameInputMode('url')}
+                          className={`px-2.5 py-1 rounded-lg transition-colors cursor-pointer ${
+                            frameInputMode === 'url'
+                              ? 'bg-purple-600/80 text-white font-bold'
+                              : 'text-slate-400 hover:text-white'
+                          }`}
+                        >
+                          PASTE IMAGE URL
+                        </button>
+                      </div>
+                    </div>
+
+                    <form onSubmit={handleAddFrame} className="space-y-4 text-xs font-mono">
+
+                      {frameInputMode === 'upload' ? (
+                        <div>
+                          <label className="text-slate-300 block mb-1.5 font-medium">
+                            CUSTOM FRAME OVERLAY (PNG / WEBP / JPG, MAX 8 MB):
+                          </label>
+                          <input
+                            ref={frameFileInputRef}
+                            type="file"
+                            accept="image/png, image/webp, image/jpeg"
+                            onChange={handleFrameFileUpload}
+                            className="hidden"
+                            id="frame-file-upload"
+                          />
+                          <button
+                            type="button"
+                            disabled={isUploadingFrame}
+                            onClick={() => frameFileInputRef.current?.click()}
+                            className="w-full min-h-[44px] py-2 px-3 rounded-xl bg-white/[0.04] hover:bg-white/[0.08] border border-white/10 text-slate-200 hover:text-white flex items-center justify-center gap-2 transition-all active:scale-[0.98] disabled:opacity-60 cursor-pointer"
+                          >
+                            <Upload className="w-4 h-4 text-purple-400 shrink-0" aria-hidden="true" />
+                            <span>
+                              {isUploadingFrame
+                                ? 'COMPRESSING & UPLOADING...'
+                                : frameForm.overlayUrl
+                                  ? 'CHANGE OVERLAY FILE'
+                                  : 'CHOOSE PNG / WEBP FILE (TRANSPARENT)'}
+                            </span>
+                          </button>
+
+                          {!mediaConfig.cloudName && (
+                            <p className="mt-2 text-[11px] text-amber-300/90 leading-snug">
+                              Cloudinary Cloud Name is unset; uploads currently use base64 fallback. Finish setup above for campus-wide events.
+                            </p>
+                          )}
+                        </div>
+                      ) : (
+                        <div>
+                          <label htmlFor="frame-paste-url" className="text-slate-300 block mb-1.5 font-medium flex items-center gap-1.5">
+                            <Link className="w-3.5 h-3.5 text-purple-400" aria-hidden="true" />
+                            DIRECT IMAGE URL (HTTPS):
+                          </label>
+                          <input
+                            id="frame-paste-url"
+                            type="url"
+                            value={frameForm.overlayUrl}
+                            onChange={(e) => {
+                              setFrameUploadInfo(null);
+                              setFrameForm((prev) => ({
+                                ...prev,
+                                overlayUrl: e.target.value,
+                                public_id: '',
+                                styleType: 'custom-png'
+                              }));
+                            }}
+                            placeholder="https://res.cloudinary.com/.../frame.webp"
+                            className="glass-input w-full px-3 py-2 rounded-xl min-h-[44px]"
+                          />
+                        </div>
+                      )}
 
                       {/* Live Overlay Thumbnail Preview */}
                       {frameForm.overlayUrl && (
-                        <div className="mt-2.5 p-2 rounded-xl bg-black/60 border border-white/10 flex items-center gap-3">
+                        <div className="p-2.5 rounded-xl bg-black/60 border border-white/10 flex items-center gap-3 min-w-0">
                           <div className="w-12 h-12 rounded-lg bg-black/80 p-1 border border-purple-500/30 flex items-center justify-center overflow-hidden shrink-0">
-                            <img src={frameForm.overlayUrl} alt="Overlay preview" className="w-full h-full object-contain" />
+                            <img
+                              src={frameForm.overlayUrl}
+                              alt="Overlay preview"
+                              crossOrigin="anonymous"
+                              className="w-full h-full object-contain"
+                            />
                           </div>
-                          <div className="text-[11px] text-emerald-400 font-mono truncate">
-                            ✓ Optimized Overlay (~{Math.round((frameForm.overlayUrl.length * 0.75) / 1024)} KB)
+                          <div className="min-w-0 flex-1 text-[11px] font-mono">
+                            {frameUploadInfo?.source === 'cloudinary' ? (
+                              <div className="text-emerald-400 truncate">
+                                ✓ Hosted on Cloudinary ({frameUploadInfo.dims}, ~{frameUploadInfo.kb} KB)
+                              </div>
+                            ) : frameForm.overlayUrl.startsWith('http') ? (
+                              <div className="text-emerald-400 truncate">
+                                ✓ External HTTPS Overlay Ready
+                              </div>
+                            ) : (
+                              <div className="text-amber-300 truncate">
+                                ✓ Base64 Fallback (~{Math.round((frameForm.overlayUrl.length * 0.75) / 1024)} KB)
+                              </div>
+                            )}
+                            {frameForm.public_id && (
+                              <div className="text-[10px] text-slate-400 truncate">
+                                ID: {frameForm.public_id}
+                              </div>
+                            )}
                           </div>
                         </div>
-            )}
-          </div>
+                      )}
 
-                    {/* Frame Title */}
-        <div>
-          <label htmlFor="frame-title" className="text-slate-300 block mb-1">FRAME TITLE:</label>
-          <input
-            id="frame-title"
-            type="text"
-            required
-            value={frameForm.title}
-            onChange={(e) => setFrameForm({ ...frameForm, title: e.target.value })}
-            placeholder="e.g. FEU Diliman Cyber Vanguard 2026"
-            className="glass-input w-full px-3 py-2 rounded-xl min-h-[44px]"
-          />
-        </div>
+                      {/* Frame Title */}
+                      <div>
+                        <label htmlFor="frame-title" className="text-slate-300 block mb-1">FRAME TITLE:</label>
+                        <input
+                          id="frame-title"
+                          type="text"
+                          required
+                          value={frameForm.title}
+                          onChange={(e) => setFrameForm({ ...frameForm, title: e.target.value })}
+                          placeholder="e.g. FEU Diliman Cyber Vanguard 2026"
+                          className="glass-input w-full px-3 py-2 rounded-xl min-h-[44px]"
+                        />
+                      </div>
 
-        {/* Event / Theme */}
-        <div>
-          <label htmlFor="frame-event" className="text-slate-300 block mb-1">EVENT / THEME:</label>
-          <input
-            id="frame-event"
-            type="text"
-            required
-            value={frameForm.event}
-            onChange={(e) => setFrameForm({ ...frameForm, event: e.target.value })}
-            placeholder="e.g. Tamaraw Tech Week"
-            className="glass-input w-full px-3 py-2 rounded-xl min-h-[44px]"
-          />
-        </div>
+                      {/* Event / Theme */}
+                      <div>
+                        <label htmlFor="frame-event" className="text-slate-300 block mb-1">EVENT / THEME:</label>
+                        <input
+                          id="frame-event"
+                          type="text"
+                          required
+                          value={frameForm.event}
+                          onChange={(e) => setFrameForm({ ...frameForm, event: e.target.value })}
+                          placeholder="e.g. Tamaraw Tech Week"
+                          className="glass-input w-full px-3 py-2 rounded-xl min-h-[44px]"
+                        />
+                      </div>
 
-        {/* Badge Text & Accent Color */}
-        <div className="grid grid-cols-2 gap-3">
-          <div>
-            <label htmlFor="frame-badge" className="text-slate-300 block mb-1">BADGE TEXT:</label>
-            <input
-              id="frame-badge"
-              type="text"
-              required
-              value={frameForm.badge}
-              onChange={(e) => setFrameForm({ ...frameForm, badge: e.target.value })}
-              placeholder="MEMBER PASS"
-              className="glass-input w-full px-3 py-2 rounded-xl min-h-[44px]"
-            />
-          </div>
-          <div>
-            <label htmlFor="frame-color" className="text-slate-300 block mb-1">ACCENT COLOR:</label>
-            <div className="flex items-center gap-2">
-              <input
-                id="frame-color"
-                type="text"
-                value={frameForm.accentColor}
-                onChange={(e) => setFrameForm({ ...frameForm, accentColor: e.target.value })}
-                placeholder="#a855f7"
-                className="glass-input w-full px-3 py-2 rounded-xl min-h-[44px]"
-              />
-              <input
-                type="color"
-                value={/^#[0-9a-fA-F]{6}$/.test(frameForm.accentColor || '') ? frameForm.accentColor : '#a855f7'}
-                onChange={(e) => setFrameForm({ ...frameForm, accentColor: e.target.value })}
-                className="w-10 h-10 rounded-xl bg-transparent border border-white/20 cursor-pointer"
-                aria-label="Color Picker"
-              />
-            </div>
-          </div>
-        </div>
+                      {/* Badge Text & Accent Color */}
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                        <div className="min-w-0">
+                          <label htmlFor="frame-badge" className="text-slate-300 block mb-1">BADGE TEXT:</label>
+                          <input
+                            id="frame-badge"
+                            type="text"
+                            required
+                            value={frameForm.badge}
+                            onChange={(e) => setFrameForm({ ...frameForm, badge: e.target.value })}
+                            placeholder="MEMBER PASS"
+                            className="glass-input w-full px-3 py-2 rounded-xl min-h-[44px]"
+                          />
+                        </div>
+                        <div className="min-w-0">
+                          <label htmlFor="frame-color" className="text-slate-300 block mb-1">ACCENT COLOR:</label>
+                          <div className="flex items-center gap-2">
+                            <input
+                              id="frame-color"
+                              type="text"
+                              value={frameForm.accentColor}
+                              onChange={(e) => setFrameForm({ ...frameForm, accentColor: e.target.value })}
+                              placeholder="#a855f7"
+                              className="glass-input w-full px-3 py-2 rounded-xl min-h-[44px]"
+                            />
+                            <input
+                              type="color"
+                              value={/^#[0-9a-fA-F]{6}$/.test(frameForm.accentColor || '') ? frameForm.accentColor : '#a855f7'}
+                              onChange={(e) => setFrameForm({ ...frameForm, accentColor: e.target.value })}
+                              className="w-10 h-10 rounded-xl bg-transparent border border-white/20 cursor-pointer shrink-0"
+                              aria-label="Color Picker"
+                            />
+                          </div>
+                        </div>
+                      </div>
 
-        <button
-          type="submit"
-          disabled={isPublishingFrame}
-          className="w-full min-h-[44px] py-3 rounded-xl btn-primary-purple font-mono text-xs font-bold tracking-wider transition-all mt-2 active:scale-[0.98] cursor-pointer disabled:opacity-50"
-        >
-          {isPublishingFrame ? 'PUBLISHING...' : 'PUBLISH'}
-        </button>
-      </form>
-    </div>
+                      {/* Interactive Photo Window / Cutout Editor */}
+                      <FrameWindowEditor
+                        value={frameForm.photoWindow}
+                        onChange={(nextWin) => setFrameForm((prev) => ({ ...prev, photoWindow: nextWin }))}
+                        overlayUrl={frameForm.overlayUrl}
+                        accentColor={frameForm.accentColor}
+                      />
 
-                {/* List of Active Frames */ }
-  <div className="lg:col-span-7 space-y-3">
-    <div className="flex items-center justify-between">
-      <h4 className="font-mono text-xs font-bold text-slate-300">
-        ACTIVE FRAMES IN SELECTOR POOL ({frames.length})
-      </h4>
-      <span className="text-[11px] font-mono text-slate-500">Live Synced with PFP Generator</span>
-    </div>
+                      <button
+                        type="submit"
+                        disabled={isPublishingFrame || isUploadingFrame}
+                        className="w-full min-h-[44px] py-3 rounded-xl btn-primary-purple font-mono text-xs font-bold tracking-wider transition-all mt-2 active:scale-[0.98] cursor-pointer disabled:opacity-50"
+                      >
+                        {isUploadingFrame
+                          ? 'WAITING FOR UPLOAD...'
+                          : isPublishingFrame
+                            ? 'SAVING...'
+                            : editingFrame
+                              ? 'UPDATE FRAME'
+                              : 'PUBLISH'}
+                      </button>
+                    </form>
+                  </div>
 
-    <div className="space-y-2.5 max-h-[500px] overflow-y-auto pr-1">
-      {frames.map((f) => (
-        <div
-          key={f.id}
-          className="glass-panel p-4 rounded-2xl border border-white/10 flex items-center justify-between gap-4"
-        >
-          <div className="flex items-center gap-3 overflow-hidden">
-            <div className="w-12 h-12 rounded-xl bg-black/60 border border-white/10 p-1 flex items-center justify-center shrink-0">
-              {f.overlayUrl ? (
-                <img src={f.overlayUrl} alt={f.title} className="w-full h-full object-contain" />
-              ) : (
-                <div
-                  className="w-7 h-7 rounded-full border-2"
-                  style={{ borderColor: f.accentColor || '#8B5CF6' }}
-                />
-              )}
-            </div>
-            <div className="overflow-hidden">
-              <div className="text-xs font-bold text-white font-mono truncate">{f.title}</div>
-              <div className="text-[11px] font-mono text-slate-400">
-                {f.event} • <span className="text-purple-300 font-semibold">{f.badge}</span>
+                  {/* List of Active Frames */}
+                  <div className="lg:col-span-7 space-y-3 min-w-0">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <h4 className="font-mono text-xs font-bold text-slate-300">
+                        ACTIVE FRAMES IN SELECTOR POOL ({frames.length})
+                      </h4>
+                      <span className="text-[11px] font-mono text-slate-500">Live Synced with PFP Generator</span>
+                    </div>
+
+                    <div className="space-y-2.5 max-h-[500px] overflow-y-auto pr-1">
+                      {frames.map((f) => (
+                        <div
+                          key={f.id}
+                          className="glass-panel p-4 rounded-2xl border border-white/10 flex items-center justify-between gap-4 min-w-0"
+                        >
+                          <div className="flex items-center gap-3 min-w-0 flex-1">
+                            <div className="w-12 h-12 rounded-xl bg-black/60 border border-white/10 p-1 flex items-center justify-center shrink-0">
+                              {f.overlayUrl ? (
+                                <img
+                                  src={f.overlayUrl}
+                                  alt={f.title}
+                                  crossOrigin="anonymous"
+                                  className="w-full h-full object-contain"
+                                />
+                              ) : (
+                                <div
+                                  className="w-7 h-7 rounded-full border-2"
+                                  style={{ borderColor: f.accentColor || '#8B5CF6' }}
+                                />
+                              )}
+                            </div>
+                            <div className="min-w-0 flex-1">
+                              <div className="text-xs font-bold text-white font-mono truncate">{f.title}</div>
+                              <div className="text-[11px] font-mono text-slate-400 truncate">
+                                {f.event} • <span className="text-purple-300 font-semibold">{f.badge}</span>
+                              </div>
+                              <div className="text-[10px] font-mono text-slate-400 truncate">
+                                Window: <span className="text-[#FFD700]">{f.photoWindow?.shape || 'circle (legacy)'}</span>
+                                {f.public_id ? ` • Cloudinary: ${f.public_id}` : ''}
+                              </div>
+                            </div>
+                          </div>
+
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                cyberAudio.playClick();
+                                setEditingFrame(f);
+                                setFrameUploadInfo(null);
+                                setFrameForm({
+                                  title: f.title || '',
+                                  event: f.event || 'FEU Diliman Tech Fest',
+                                  badge: f.badge || 'EVENT 2026',
+                                  accentColor: f.accentColor || '#8B5CF6',
+                                  styleType: f.styleType || 'custom-png',
+                                  overlayUrl: f.overlayUrl || f.customPng || '',
+                                  public_id: f.public_id || '',
+                                  description: f.description || '',
+                                  photoWindow: f.photoWindow
+                                    ? normalizePhotoWindow(f.photoWindow)
+                                    : { ...DEFAULT_PHOTO_WINDOW, shape: 'circle', bgColor: '#050508' }
+                                });
+                              }}
+                              aria-label={`Edit ${f.title} frame`}
+                              className="min-h-[44px] min-w-[44px] p-2 rounded-xl bg-white/[0.04] hover:bg-white/[0.1] text-slate-300 hover:text-[#FFD700] flex items-center justify-center transition-colors cursor-pointer"
+                            >
+                              <Edit3 className="w-4 h-4" aria-hidden="true" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                cyberAudio.playClick();
+                                setFrameToDelete(f);
+                              }}
+                              aria-label={`Delete ${f.title} frame`}
+                              className="min-h-[44px] min-w-[44px] p-2 rounded-xl bg-rose-500/10 hover:bg-rose-500/20 text-rose-300 flex items-center justify-center transition-colors cursor-pointer"
+                            >
+                              <Trash2 className="w-4 h-4" aria-hidden="true" />
+                            </button>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                </div>
               </div>
-            </div>
-          </div>
-
-          <button
-            onClick={() => handleDeleteFrame(f.id, f.title)}
-            aria-label={`Delete ${f.title} frame`}
-            className="min-h-[44px] min-w-[44px] p-2 rounded-xl bg-rose-500/10 hover:bg-rose-500/20 text-rose-300 flex items-center justify-center transition-colors shrink-0"
-          >
-            <Trash2 className="w-4 h-4" aria-hidden="true" />
-          </button>
-        </div>
-      ))}
-    </div>
-  </div>
-
-              </div >
-            )
-}
+            )}
 
 {/* TAB 2: ARTICLES & EVENTS TAB */ }
 {
@@ -882,11 +1425,13 @@ export default function AdminPortal({ isOpen = true, onClose, onShowToast, stand
 
             {/* Image Upload or URL */}
             <div>
-              <label className="text-slate-300 block mb-1 font-medium">COVER / PUBMAT IMAGE:</label>
+              <label className="text-slate-300 block mb-1 font-medium">
+                COVER / PUBMAT IMAGE (AUTO 960PX WEBP):
+              </label>
               <input
                 ref={articleFileInputRef}
                 type="file"
-                accept="image/*"
+                accept="image/jpeg, image/png, image/webp"
                 onChange={handleArticleImageUpload}
                 className="hidden"
                 id="art-file-upload"
@@ -894,20 +1439,44 @@ export default function AdminPortal({ isOpen = true, onClose, onShowToast, stand
               <div className="flex gap-2 mb-2">
                 <button
                   type="button"
+                  disabled={isUploadingArticleImg}
                   onClick={() => articleFileInputRef.current?.click()}
-                  className="flex-1 min-h-[42px] py-2 px-3 rounded-xl bg-white/[0.04] hover:bg-white/[0.08] border border-white/10 text-slate-200 flex items-center justify-center gap-2 transition-all active:scale-[0.98] cursor-pointer"
+                  className="flex-1 min-h-[42px] py-2 px-3 rounded-xl bg-white/[0.04] hover:bg-white/[0.08] border border-white/10 text-slate-200 flex items-center justify-center gap-2 transition-all active:scale-[0.98] cursor-pointer disabled:opacity-60"
                 >
                   <Upload className="w-4 h-4 text-purple-400" aria-hidden="true" />
-                  <span>UPLOAD IMAGE FILE</span>
+                  <span>{isUploadingArticleImg ? 'COMPRESSING & UPLOADING...' : 'UPLOAD PUBMAT IMAGE'}</span>
                 </button>
               </div>
               <input
                 type="text"
                 value={articleForm.imageUrl}
-                onChange={(e) => setArticleForm({ ...articleForm, imageUrl: e.target.value })}
+                onChange={(e) => {
+                  setArticleUploadNote(null);
+                  setArticleForm({ ...articleForm, imageUrl: e.target.value, imagePublicId: '' });
+                }}
                 placeholder="or paste image URL / asset path (optional)"
                 className="glass-input w-full px-3 py-2 rounded-xl min-h-[40px] text-[11px]"
               />
+              {articleUploadNote && (
+                <div className={`mt-1.5 text-[11px] font-mono ${articleUploadNote.ok ? 'text-emerald-400' : 'text-amber-300'}`}>
+                  {articleUploadNote.text}
+                </div>
+              )}
+              {articleForm.imageUrl && (
+                <div className="mt-2 p-2 rounded-xl bg-black/50 border border-white/10 flex items-center gap-2.5 min-w-0">
+                  <img
+                    src={articleForm.imageUrl}
+                    alt="Cover preview"
+                    className="w-12 h-12 rounded-lg object-cover border border-white/10 shrink-0"
+                    onError={(e) => { e.currentTarget.style.display = 'none'; }}
+                  />
+                  <span className="text-[10px] text-slate-400 truncate">
+                    {articleForm.imageUrl.startsWith('https://res.cloudinary.com')
+                      ? 'Cloudinary HTTPS cover ready'
+                      : articleForm.imageUrl}
+                  </span>
+                </div>
+              )}
             </div>
 
             {/* Title */}
@@ -1062,9 +1631,10 @@ export default function AdminPortal({ isOpen = true, onClose, onShowToast, stand
 
             <button
               type="submit"
-              className="w-full min-h-[44px] py-2.5 rounded-xl btn-primary-purple font-mono text-xs font-bold tracking-wider transition-all mt-2 active:scale-[0.98] cursor-pointer"
+              disabled={isUploadingArticleImg}
+              className="w-full min-h-[44px] py-2.5 rounded-xl btn-primary-purple font-mono text-xs font-bold tracking-wider transition-all mt-2 active:scale-[0.98] cursor-pointer disabled:opacity-50"
             >
-              {editingArticle ? 'UPDATE ARTICLE / EVENT' : 'PUBLISH ARTICLE / EVENT'}
+              {isUploadingArticleImg ? 'UPLOADING COVER...' : editingArticle ? 'UPDATE ARTICLE / EVENT' : 'PUBLISH ARTICLE / EVENT'}
             </button>
           </form>
         </div>
@@ -1241,30 +1811,56 @@ export default function AdminPortal({ isOpen = true, onClose, onShowToast, stand
 
           {/* Avatar Upload or URL */}
           <div>
-            <label className="text-slate-300 block mb-1 font-medium">OFFICER AVATAR / PHOTO:</label>
+            <label className="text-slate-300 block mb-1 font-medium">
+              OFFICER AVATAR / PHOTO (240X240 SQUARE WEBP):
+            </label>
             <input
               ref={memberFileInputRef}
               type="file"
-              accept="image/*"
+              accept="image/jpeg, image/png, image/webp"
               onChange={handleMemberAvatarUpload}
               className="hidden"
               id="member-avatar-upload"
             />
             <button
               type="button"
+              disabled={isUploadingAvatar}
               onClick={() => memberFileInputRef.current?.click()}
-              className="w-full min-h-[44px] py-2 px-3 rounded-xl bg-white/[0.04] hover:bg-white/[0.08] border border-white/10 text-slate-200 flex items-center justify-center gap-2 transition-all active:scale-[0.98] mb-2"
+              className="w-full min-h-[44px] py-2 px-3 rounded-xl bg-white/[0.04] hover:bg-white/[0.08] border border-white/10 text-slate-200 flex items-center justify-center gap-2 transition-all active:scale-[0.98] mb-2 cursor-pointer disabled:opacity-60"
             >
               <Upload className="w-4 h-4 text-purple-400" aria-hidden="true" />
-              <span>UPLOAD AVATAR FILE</span>
+              <span>{isUploadingAvatar ? 'CROPPING & UPLOADING...' : 'UPLOAD AVATAR FILE'}</span>
             </button>
             <input
               type="text"
               value={memberForm.avatar}
-              onChange={(e) => setMemberForm({ ...memberForm, avatar: e.target.value })}
-              placeholder="or avatar image URL (leave blank for solid matte)"
+              onChange={(e) => {
+                setMemberUploadNote(null);
+                setMemberForm({ ...memberForm, avatar: e.target.value, avatarPublicId: '' });
+              }}
+              placeholder="or paste avatar image URL (leave blank for monogram)"
               className="glass-input w-full px-3 py-2 rounded-xl min-h-[40px] text-[11px]"
             />
+            {memberUploadNote && (
+              <div className={`mt-1.5 text-[11px] font-mono ${memberUploadNote.ok ? 'text-emerald-400' : 'text-amber-300'}`}>
+                {memberUploadNote.text}
+              </div>
+            )}
+            {memberForm.avatar && (
+              <div className="mt-2 p-2 rounded-xl bg-black/50 border border-white/10 flex items-center gap-2.5 min-w-0">
+                <img
+                  src={memberForm.avatar}
+                  alt="Avatar preview"
+                  className="w-10 h-10 rounded-xl object-cover border border-white/10 shrink-0"
+                  onError={(e) => { e.currentTarget.style.display = 'none'; }}
+                />
+                <span className="text-[10px] text-slate-400 truncate">
+                  {memberForm.avatar.startsWith('https://res.cloudinary.com')
+                    ? 'Cloudinary 240x240 WebP ready'
+                    : memberForm.avatar}
+                </span>
+              </div>
+            )}
           </div>
 
           {/* Name & Role */}
@@ -1396,9 +1992,10 @@ export default function AdminPortal({ isOpen = true, onClose, onShowToast, stand
 
           <button
             type="submit"
-            className="w-full min-h-[44px] py-2.5 rounded-xl btn-primary-purple font-mono text-xs font-bold tracking-wider transition-all mt-2 active:scale-[0.98]"
+            disabled={isUploadingAvatar}
+            className="w-full min-h-[44px] py-2.5 rounded-xl btn-primary-purple font-mono text-xs font-bold tracking-wider transition-all mt-2 active:scale-[0.98] disabled:opacity-50 cursor-pointer"
           >
-            {editingMember ? 'SAVE OFFICER CHANGES' : 'ADD TO FEU ROSTER'}
+            {isUploadingAvatar ? 'UPLOADING AVATAR...' : editingMember ? 'SAVE OFFICER CHANGES' : 'ADD TO FEU ROSTER'}
           </button>
         </form>
       </div>
@@ -1759,9 +2356,53 @@ export default function AdminPortal({ isOpen = true, onClose, onShowToast, stand
 
 if (standalone) {
   return (
-    <div className="min-h-screen w-full px-3 sm:px-6 py-4 flex items-start justify-center">
-      {panelContent}
-    </div>
+    <>
+      <div className="min-h-screen w-full px-3 sm:px-6 py-4 flex items-start justify-center">
+        {panelContent}
+      </div>
+
+      {/* Frame Delete Confirmation Modal */}
+      <ModalPortal
+        isOpen={Boolean(frameToDelete)}
+        onClose={() => { if (!isDeletingFrame) setFrameToDelete(null); }}
+        ariaLabelledBy="delete-frame-modal-title"
+      >
+        {frameToDelete && (
+          <div className="w-full max-w-md rounded-2xl bg-[#110a1f]/95 border border-rose-500/30 p-5 sm:p-6 shadow-2xl space-y-4">
+            <h4 id="delete-frame-modal-title" className="font-mono text-sm font-bold text-white flex items-center gap-2">
+              <Trash2 className="w-4 h-4 text-rose-400 shrink-0" aria-hidden="true" />
+              <span>REMOVE EVENT FRAME?</span>
+            </h4>
+            <p className="text-xs font-sans text-slate-300 leading-relaxed">
+              Deleting <strong className="text-white">{frameToDelete.title}</strong> removes it from the CODX website right away.
+            </p>
+            {(frameToDelete.public_id || String(frameToDelete.overlayUrl || '').includes('res.cloudinary.com')) && (
+              <p className="text-[11px] font-mono text-amber-300/90 bg-amber-500/10 border border-amber-500/25 rounded-xl p-3 leading-relaxed">
+                Note: Unsigned browser uploads cannot destroy remote assets. You can delete the old image file manually inside your Cloudinary Media Library if desired.
+              </p>
+            )}
+            <div className="flex items-center justify-end gap-2.5 pt-1">
+              <button
+                type="button"
+                disabled={isDeletingFrame}
+                onClick={() => setFrameToDelete(null)}
+                className="min-h-[40px] px-4 py-2 rounded-xl bg-white/[0.05] hover:bg-white/[0.1] border border-white/10 text-xs font-mono text-slate-300 cursor-pointer"
+              >
+                CANCEL
+              </button>
+              <button
+                type="button"
+                disabled={isDeletingFrame}
+                onClick={confirmDeleteFrame}
+                className="min-h-[40px] px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-mono font-bold cursor-pointer disabled:opacity-50"
+              >
+                {isDeletingFrame ? 'REMOVING...' : 'DELETE FROM SITE'}
+              </button>
+            </div>
+          </div>
+        )}
+      </ModalPortal>
+    </>
   );
 }
 

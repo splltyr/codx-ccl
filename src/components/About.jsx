@@ -35,7 +35,7 @@ export default function About() {
   ];
 
   return (
-    <section id="about" className="relative py-28 z-10">
+    <section id="about" className="relative py-28 z-10 overflow-x-clip">
       <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
         
         {/* Section Header */}
@@ -102,6 +102,8 @@ export default function About() {
                 <img 
                   src="/images/CODX.png" 
                   alt="CODX Official Emblem" 
+                  loading="lazy"
+                  decoding="async"
                   className="w-full h-full object-contain filter drop-shadow-[0_4px_24px_rgba(109,40,217,0.5)] group-hover:drop-shadow-[0_4px_28px_rgba(255,215,0,0.4)]"
                 />
               </div>

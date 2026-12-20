@@ -11,7 +11,7 @@ export default function Hero({ onOpenJoinModal }) {
   };
 
   return (
-    <section id="hero" className="relative min-h-[82vh] pt-36 pb-20 flex items-center justify-center">
+    <section id="hero" className="relative min-h-[82vh] pt-36 pb-20 flex items-center justify-center overflow-x-clip">
       <div className="max-w-5xl mx-auto px-4 sm:px-6 lg:px-8 w-full z-10 text-center">
         
         {/* Top Tagline Pill */}

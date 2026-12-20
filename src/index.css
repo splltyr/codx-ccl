@@ -15,6 +15,9 @@
     background-color: #0a0414;
     color: #FFFFFF;
     touch-action: manipulation;
+    overflow-x: clip;
+    overscroll-behavior-x: none;
+    max-width: 100%;
     font-size: 16px;
     line-height: 1.6;
   }
@@ -23,13 +26,17 @@
     min-height: 100vh;
     background-color: transparent;
     color: #FFFFFF;
-    overflow-x: hidden;
+    overflow-x: clip;
+    overscroll-behavior-x: none;
+    max-width: 100%;
     overflow-wrap: break-word;
     font-family: 'Outfit', sans-serif;
   }
 
   #root {
     width: 100%;
+    max-width: 100%;
+    overflow-x: clip;
     min-height: 100vh;
     margin: 0;
     padding: 0;

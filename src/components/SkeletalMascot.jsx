@@ -177,7 +177,7 @@ export default function SkeletalMascot() {
                 animate={{ opacity: 1, y: 0, scale: 1 }}
                 exit={{ opacity: 0, scale: 0.9 }}
                 transition={{ type: 'spring', stiffness: 350, damping: 25 }}
-                className="w-64 sm:w-72 p-3 rounded-2xl bg-[#0e071c]/95 border border-[#FFD700]/40 backdrop-blur-xl shadow-[0_10px_30px_rgba(0,0,0,0.8)] text-left mb-2 transition-all group relative z-20 max-w-[calc(100vw-2.5rem)]"
+                className="w-64 sm:w-72 p-3 rounded-2xl bg-[#0e071c]/95 border border-[#FFD700]/40 backdrop-blur-xl shadow-[0_10px_30px_rgba(0,0,0,0.8)] text-left mb-2 transition-all group relative z-20 max-w-[calc(100vw-1.5rem)]"
               >
                 <div className="flex items-center justify-between gap-2 mb-1">
                   <div className="flex items-center gap-1.5 text-[10px] font-mono font-bold text-[#FFD700]">
@@ -303,8 +303,9 @@ export default function SkeletalMascot() {
                   className="absolute inset-0 flex items-center justify-center pointer-events-none"
                 >
                   <img 
-                    src="/assets/mascot-default.png?v=cutout2" 
+                    src="/assets/mascot-default.webp?v=cutout3" 
                     alt="CODX Dextron Mascot"
+                    decoding="async"
                     className="w-full h-full object-contain filter drop-shadow-[0_10px_20px_rgba(109,40,217,0.4)] select-none"
                     draggable="false"
                   />

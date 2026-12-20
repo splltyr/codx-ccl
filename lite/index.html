@@ -13,34 +13,33 @@
         <link rel="stylesheet" href="/lite/src/css/mainpage.css">
     </head>
     <body>
-    <div id="lite-auto-banner" class="lite-auto-banner" hidden>
-        <span>CODX Lite Mode was automatically enabled for smoother performance on your device.</span>
-        <div class="lite-auto-actions">
-            <a href="/?mode=full">Open Full 3D Site Anyway</a>
-            <button type="button" id="lite-auto-dismiss" aria-label="Dismiss notice">✕</button>
-        </div>
-    </div>
+    <!-- navbar (exact order: Home -> Events -> About -> Programs -> PFP Frame -> Members -> Join) -->
+    <nav class="navbar" aria-label="Lite Site Navigation">
+        <ul class="navbar-items">
+            <li><a href="#home">Home</a></li>
+            <li><a href="#events">Events</a></li>
+            <li><a href="#about">About</a></li>
+            <li><a href="#tracks">Programs</a></li>
+            <li><a href="#pfp">PFP Frame</a></li>
+            <li><a href="#leadership">Members</a></li>
+            <li><a href="#apply">Join</a></li>
+            <li>
+                <button type="button" id="lite-audio-toggle" class="navbar-btn-item" title="Toggle Christmas Music">
+                    Xmas Music
+                </button>
+            </li>
+            <li><a href="/?mode=full" class="nav-3d-switch" title="Switch to Full 3D WebGL Version">3D Full Site</a></li>
+        </ul>
+    </nav>
 
     <div class="whole-body-container">
-
-        <!-- navbar (exact order: Home -> Events -> About -> Programs -> PFP Frame -> Members -> Join) -->
-        <nav class="navbar" aria-label="Lite Site Navigation">
-            <ul class="navbar-items">
-                <li><a href="#home">Home</a></li>
-                <li><a href="#events">Events</a></li>
-                <li><a href="#about">About</a></li>
-                <li><a href="#tracks">Programs</a></li>
-                <li><a href="#pfp">PFP Frame</a></li>
-                <li><a href="#leadership">Members</a></li>
-                <li><a href="#apply">Join</a></li>
-                <li>
-                    <button type="button" id="lite-audio-toggle" class="navbar-btn-item" title="Toggle Christmas Music">
-                        Xmas Music
-                    </button>
-                </li>
-                <li><a href="/?mode=full" class="nav-3d-switch" title="Switch to Full 3D WebGL Version">3D Full Site</a></li>
-            </ul>
-        </nav>
+        <div id="lite-auto-banner" class="lite-auto-banner" hidden>
+            <span class="lite-auto-text">CODX Lite Mode was automatically enabled for smoother performance on your device.</span>
+            <div class="lite-auto-actions">
+                <a href="/?mode=full">Open Full 3D Site Anyway</a>
+                <button type="button" id="lite-auto-dismiss" aria-label="Dismiss notice">✕</button>
+            </div>
+        </div>
 
         <!-- ACTIVE CAMPUS EVENT BANNER (Shown dynamically from site_config/public_manifest) -->
         <div id="lite-event-banner" class="lite-event-banner" hidden>
@@ -107,28 +106,28 @@
             <div class="box1-cluster">
                 <div class="box-about">
                     <div class="image">
-                        <img src="/lite/src/assets/CODX.png" alt="CODX Emblem" style="width: 60px">
+                        <img src="/lite/src/assets/CODX.png" alt="CODX Emblem" loading="lazy" decoding="async" style="width: 60px">
                     </div>
                     <h3 class="box-header-small">Engineering Rigor</h3>
                     <p class="box-text-small">Building production-grade web systems, cloud infrastructure, and modern student toolkits.</p>
                 </div>
                 <div class="box-about">
                     <div class="image">
-                        <img src="/lite/src/assets/CODX.png" alt="CODX Emblem" style="width: 60px">
+                        <img src="/lite/src/assets/CODX.png" alt="CODX Emblem" loading="lazy" decoding="async" style="width: 60px">
                     </div>
                     <h3 class="box-header-small">Intelligent AI</h3>
                     <p class="box-text-small">Exploring machine learning, neural architectures, and student-built software agents.</p>
                 </div>
                 <div class="box-about">
                     <div class="image">
-                        <img src="/lite/src/assets/CODX.png" alt="CODX Emblem" style="width: 60px">
+                        <img src="/lite/src/assets/CODX.png" alt="CODX Emblem" loading="lazy" decoding="async" style="width: 60px">
                     </div>
                     <h3 class="box-header-small">Creative Media &amp; UI/UX</h3>
                     <p class="box-text-small">Designing modern web interfaces, brand visuals, game environments, and digital media.</p>
                 </div>
                 <div class="box-about">
                     <div class="image">
-                        <img src="/lite/src/assets/CODX.png" alt="CODX Emblem" style="width: 60px">
+                        <img src="/lite/src/assets/CODX.png" alt="CODX Emblem" loading="lazy" decoding="async" style="width: 60px">
                     </div>
                     <h3 class="box-header-small">Tamaraw Community</h3>
                     <p class="box-text-small">Mentorship, collaborative open-source sprints, and peer-to-peer coding workshops.</p>
@@ -334,7 +333,7 @@
     </div>
 
     <div id="lite-offline-banner" class="lite-offline-banner" role="status" aria-live="polite" hidden>
-        <span>You are offline. Cached content shown where available; auto-retrying when signal returns.</span>
+        <span id="lite-offline-text">You are offline. Cached content shown where available; auto-retrying when signal returns.</span>
         <button type="button" id="lite-offline-retry" class="lite-cache-retry-btn">Retry</button>
     </div>
 

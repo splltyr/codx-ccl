@@ -25,12 +25,22 @@ dist-ssr
 
 # Environment
 .env
+.env.*
+!.env.example
 .env.local
 .env.*.local
 
-# Firebase
+# Firebase & credentials
 .firebase/
+*firebase-adminsdk*.json
+serviceAccount*.json
+*credentials*.json
 
-# Pre-Christmas WebGL backup
+# Pre-Christmas WebGL & asset backups
 _backup_pre_xmas/
+original-site-backup/
+*.bak
+
+# Local-only stress tests
+scripts/stress-test/
 

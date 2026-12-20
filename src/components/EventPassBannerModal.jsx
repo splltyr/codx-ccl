@@ -27,11 +27,11 @@ export default function EventPassBannerModal() {
   return (
     <div className="relative z-20 pt-24 px-4 sm:px-6 lg:px-8 max-w-5xl mx-auto w-full">
       <div className="p-3.5 sm:px-5 sm:py-3.5 rounded-2xl bg-[#130728]/90 border border-[#FFD700]/45 shadow-[0_8px_32px_rgba(109,40,217,0.3)] backdrop-blur-xl flex flex-col sm:flex-row items-center justify-between gap-3">
-        <div className="flex items-center gap-3 text-center sm:text-left">
+        <div className="flex items-center gap-3 text-center sm:text-left min-w-0">
           <div className="w-9 h-9 rounded-xl bg-[#FFD700]/15 border border-[#FFD700]/40 flex items-center justify-center shrink-0">
             <QrCode className="w-4 h-4 text-[#FFD700]" aria-hidden="true" />
           </div>
-          <div>
+          <div className="min-w-0">
             <div className="flex items-center justify-center sm:justify-start gap-2 text-[10px] font-mono text-[#FFD700] font-bold">
               <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" aria-hidden="true" />
               <span>ACTIVE CAMPUS EVENT • OPEN TO ALL STUDENTS</span>
