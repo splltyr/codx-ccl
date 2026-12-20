@@ -105,6 +105,23 @@
   box-shadow: 0 0 15px -3px rgba(139, 92, 246, 0.35);
 }
 
+/* Conservative mobile blur dial-down (8px-12px) to preserve frosted glass legibility cleanly on iOS WebKit */
+@media (max-width: 768px) {
+  .glass-panel {
+    backdrop-filter: blur(12px);
+    -webkit-backdrop-filter: blur(12px);
+  }
+  .glass-card {
+    backdrop-filter: blur(10px);
+    -webkit-backdrop-filter: blur(10px);
+  }
+  .glass-input,
+  .btn-glass-gold {
+    backdrop-filter: blur(8px);
+    -webkit-backdrop-filter: blur(8px);
+  }
+}
+
 /* Optical cosmic contrast cushions so foreground typography stays razor-sharp over the 3D tree */
 #main-content h1,
 #main-content h2 {

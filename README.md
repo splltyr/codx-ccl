@@ -1,76 +1,81 @@
 # CODX // FEU Diliman
 
-> Web platform and member portal for **CODX** (the 2nd generation of **APD** - Association of Programmers & Developers) at FEU Diliman.
-
-Built this as a cybernetic single-page app with interactive canvas tools, procedural web audio, and Firebase integration.
+> Official web platform, Event QR Pass, Lite Edition, and Officer Portal for **CODX** (Collective of Digital Xplorers, 2nd generation of APD) at FEU Diliman.
 
 ---
 
-##  What's in here
+## Website Entry Points (Multi-Page App)
 
-- **Interactive Bash Terminal (`codx bash`)**: Built-in CLI in the hero section that responds to commands like `help`, `tracks`, `pfp`, `events`, `join`, and `clear`.
-- **Rocket Intro Sequence**: Scroll-driven launch sequence with particle starfield and Dextron mascot greeting.
-- **PFP Frame Generator (`#pfp-forge`)**: Canvas-based avatar maker where members can upload their photo, pan/zoom, select an official CODX frame, and download an HD `.png` avatar.
-- **Procedural Audio Synth (`audioSynth.js`)**: Procedural Web Audio API synth that plays a chill lofi chord progression in C# minor and click sound effects (0 audio files needed!).
-- **Student Tracks & Application Form**: Application submission flow where students can register for technical committees.
-- **Council Admin Portal**: Discreet dashboard (`Ctrl + Shift + A` or via footer link) to manage frames, dispatches, and member roster.
-- **Firebase Sync + Offline Fallback**: Real-time Firestore sync with an automatic `localStorage` fallback so the app works during local testing or offline.
-
----
-
-##  Tech Stack
-
-- **Frontend**: React 19, Vite, Tailwind CSS v4
-- **Animations**: Framer Motion
-- **Icons**: Lucide React
-- **Graphics**: HTML5 Canvas 2D
-- **Sound**: Web Audio API
-- **Backend / Database**: Google Firebase (Firestore & Auth)
+| URL Route | Who It's For | Entry Folder |
+| --- | --- | --- |
+| `/` | **Full 3D Website** (React + Three.js + Framer Motion + Dextron) | `index.html` + `src/` |
+| `/lite` | **Lite Website** (Lightweight Vanilla JS/CSS for weaker devices) | `lite/` (+ `public/lite/src/`) |
+| `/pass` | **Standalone Event Pass** (Ultra-light offline QR pass generator) | `pass/` + `src/pass/` |
+| `/admin` | **Officer Admin Portal** (Firebase Auth, Event Check-In QR Scanner, CMS) | `admin/` + `src/admin/` |
 
 ---
 
-##  Running Locally
+## Looking for CODX Lite? (Junior Developer Guide)
 
-```bash
-# 1. Install dependencies
-npm install
-
-# 2. Run dev server
-npm run dev
-```
-
-Open [http://localhost:5173](http://localhost:5173) in your browser.
-
-### Building for Production
-```bash
-npm run build
-npm run preview
-```
+Everything for the Lite edition is clearly separated here:
+- **HTML:** [lite/index.html](lite/index.html)
+- **JavaScript:** [lite/liteMain.js](lite/liteMain.js)
+- **CSS:** [public/lite/src/css/mainpage.css](public/lite/src/css/mainpage.css)
+- **Images:** [public/lite/src/assets/](public/lite/src/assets/)
+- **Guide:** [lite/README.md](lite/README.md)
 
 ---
 
-##  Project Structure
+## Project Structure
 
 ```
+├── index.html                  # Full 3D React app shell
+├── lite/                       # CODX LITE EDITION (HTML + JS + README)
+│   ├── index.html              # Lite page markup
+│   ├── liteMain.js             # Lite interactive logic (Canvas PFP, feeds, form)
+│   └── README.md               # Quick guide for Lite contributors
+├── pass/                       # Standalone offline QR Event Pass (/pass)
+│   └── index.html
+├── admin/                      # Officer-only Admin Dashboard (/admin)
+│   └── index.html
 ├── public/
-│   └── assets/           # Logos, mascots, transparent frame overlays
+│   ├── assets/                 # Shared logos, mascots, frame overlays
+│   └── lite/src/               # Static CSS & images for Lite (/lite/src/...)
 ├── src/
-│   ├── components/       # Main UI sections and modals
-│   │   ├── Navbar.jsx
-│   │   ├── Hero.jsx
-│   │   ├── TerminalIntro.jsx
-│   │   ├── RocketIntroSequence.jsx
-│   │   ├── PfpGenerator.jsx
-│   │   ├── AdminPortal.jsx
-│   │   └── ...
+│   ├── admin/                  # Admin MPA bootstrap
+│   ├── pass/                   # Standalone /pass Vanilla JS controller
+│   ├── components/             # React sections, ErrorBoundaries, AdminPortal, QR Scanner
 │   ├── services/
-│   │   └── firebaseService.js   # Firestore / Auth client & local cache
+│   │   └── firebaseService.js  # Firestore manifest-gated caching + offline check-in WAL
 │   ├── utils/
-│   │   └── audioSynth.js        # Web Audio API lofi synth loop
+│   │   ├── audioSynth.js       # Web Audio API synth
+│   │   ├── eventPassUtils.js   # Shared QR delimiter sanitization, Student ID normalization & CSV export
+│   │   └── seedData.js         # Admin-only factory seed data (never bundled in public pages)
 │   ├── App.jsx
 │   └── main.jsx
-├── scripts/              # Utility scripts for asset processing
-└── package.json
+├── google-apps-script/         # Optional Google Sheets live attendance mirror
+├── firestore.rules             # Firestore security rules
+├── firebase.json               # Hosting cache headers + MPA rewrites (/admin, /pass, /lite, **)
+└── vite.config.js              # Multi-page Vite build configuration
+```
+
+---
+
+## Running Locally & Deploying
+
+```bash
+# Install dependencies
+npm install
+
+# Run local dev server (supports /, /lite, /pass, /admin)
+npm run dev
+
+# Lint and production build
+npm run lint
+npm run build
+
+# Deploy Firestore rules + Firebase Hosting
+npx firebase-tools deploy --only firestore:rules,hosting
 ```
 
 ---

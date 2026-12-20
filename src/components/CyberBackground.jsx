@@ -1,10 +1,11 @@
 import React, { useEffect, useRef } from 'react';
 import { cyberAudio } from '../utils/audioSynth';
 
-export default function CyberBackground() {
+export default function CyberBackground({ isPaused = false }) {
   const canvasRef = useRef(null);
 
   useEffect(() => {
+    if (isPaused) return undefined;
     const canvas = canvasRef.current;
     if (!canvas) return;
     const ctx = canvas.getContext('2d');
@@ -152,19 +153,24 @@ export default function CyberBackground() {
       window.removeEventListener('mousemove', handleMouseMove);
       window.removeEventListener('mouseleave', handleMouseLeave);
     };
-  }, []);
+  }, [isPaused]);
 
   return (
     <div
       className="fixed inset-0 pointer-events-none overflow-hidden bg-[#0a0414]"
       style={{ zIndex: -2 }}
     >
-      {/* Clean Rich Deep Purple Ambient Glow (No bottom-left yellow artifacts) */}
-      <div className="absolute -top-[15%] left-[20%] w-[55vw] h-[55vw] rounded-full bg-purple-900/18 blur-[160px] pointer-events-none" />
-      <div className="absolute top-[35%] -right-[10%] w-[50vw] h-[50vw] rounded-full bg-purple-950/20 blur-[170px] pointer-events-none" />
+      {/* Clean Rich Deep Purple Ambient Glow (conservatively scaled blur on mobile for iOS GPU ease) */}
+      <div className="absolute -top-[15%] left-[20%] w-[55vw] h-[55vw] rounded-full bg-purple-900/18 blur-[100px] sm:blur-[160px] pointer-events-none" />
+      <div className="absolute top-[35%] -right-[10%] w-[50vw] h-[50vw] rounded-full bg-purple-950/20 blur-[110px] sm:blur-[170px] pointer-events-none" />
       
-      {/* Starfield & Constellation Canvas */}
-      <canvas ref={canvasRef} className="absolute inset-0 block" />
+      {/* Starfield & Constellation Canvas with smooth fade-in when intro completes */}
+      <canvas
+        ref={canvasRef}
+        className={`absolute inset-0 block transition-opacity duration-700 ${
+          isPaused ? 'opacity-0' : 'opacity-100'
+        }`}
+      />
     </div>
   );
 }

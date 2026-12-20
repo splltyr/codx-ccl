@@ -1,705 +1,123 @@
-// firebase service + localstorage fallback so the site still works offline
+// Single-source-of-truth Firebase service with versioned public_manifest caching,
+// zero hardcoded public seeds, IndexedDB check-in persistence, and offline WAL safety nets.
 import { initializeApp, getApps, getApp } from 'firebase/app';
-import { 
-  getFirestore, 
-  collection, 
-  onSnapshot, 
+import {
+  initializeFirestore,
+  persistentLocalCache,
+  persistentMultipleTabManager,
+  getFirestore,
+  collection,
+  onSnapshot,
+  getDoc,
+  getDocFromServer,
   getDocs,
+  getDocsFromServer,
   setDoc,
-  deleteDoc, 
-  doc, 
-  serverTimestamp 
+  deleteDoc,
+  doc,
+  serverTimestamp
 } from 'firebase/firestore';
-import { 
-  getAuth, 
-  signInWithEmailAndPassword, 
+import {
+  getAuth,
+  signInWithEmailAndPassword,
   signOut,
   onAuthStateChanged,
   setPersistence,
   browserSessionPersistence
 } from 'firebase/auth';
 
-// Firestore security rules only allow this Firebase Auth account to write content.
-// The username CODXADMIN maps to it; the password is verified by Firebase, never in this bundle.
 const ADMIN_EMAIL = 'codxadmin@codx-fb513.web.app';
+const CACHE_SCHEMA_VERSION = 3;
+const NETWORK_TIMEOUT_MS = 8500;
+
+const LEGACY_STORAGE_KEYS = [
+  'codx_official_v2_articles',
+  'codx_official_v1_officers',
+  'codx_official_v1_frames',
+  'codx_official_v1_committees',
+  'codx_official_v1_applications',
+  'codx_official_v1_active_event'
+];
 
 const STORAGE_KEYS = {
-  ARTICLES: 'codx_official_v2_articles',
-  TEAM: 'codx_official_v1_officers',
-  FRAMES: 'codx_official_v1_frames',
-  TRACKS: 'codx_official_v1_committees',
-  APPLICATIONS: 'codx_official_v1_applications',
+  ARTICLES: 'codx_cache_v3_articles',
+  TEAM: 'codx_cache_v3_officers',
+  FRAMES: 'codx_cache_v3_frames',
+  TRACKS: 'codx_cache_v3_committees',
+  ACTIVE_EVENT: 'codx_cache_v3_active_event',
+  APPLICATIONS: 'codx_cache_v3_applications',
+  CHECKIN_WAL: 'codx_checkin_wal_v1',
+  SHEETS_CFG: 'codx_sheets_mirror_v1',
   CONFIG: 'codx_firebase_config_v2',
   ADMIN_SESSION: 'codx_official_v1_admin_session'
 };
 
-// default cloud config for CODX Firebase project
-const DEFAULT_FIREBASE_CONFIG = {
-  projectId: "codx-fb513",
-  appId: "1:275514758589:web:6769112d89941d02a46ed4",
-  storageBucket: "codx-fb513.firebasestorage.app",
-  apiKey: "AIzaSyDX8qX0VdT1U8Y0fUgCy4kQDJ1npsvUYa8",
-  authDomain: "codx-fb513.firebaseapp.com",
-  messagingSenderId: "275514758589",
-  measurementId: "G-1B9Y3597F6"
+const DEFAULT_ACTIVE_EVENT = {
+  id: 'codx-campus-event-2026',
+  title: 'CODX General Assembly & Tech Fair 2026',
+  dateLabel: 'FEU DILIMAN CAMPUS',
+  venue: 'Student Activity Center',
+  active: false
 };
 
-// official CODX committees for the membership application form
-const INITIAL_TRACKS = [
-  {
-    id: 'comm-ccl',
-    name: 'Committee of Codes and Languages (CCL)',
-    description: 'Software engineering, programming workshops, web & application development, and technical projects'
+const DEFAULT_FIREBASE_CONFIG = {
+  projectId: 'codx-fb513',
+  appId: '1:275514758589:web:6769112d89941d02a46ed4',
+  storageBucket: 'codx-fb513.firebasestorage.app',
+  apiKey: 'AIzaSyDX8qX0VdT1U8Y0fUgCy4kQDJ1npsvUYa8',
+  authDomain: 'codx-fb513.firebaseapp.com',
+  messagingSenderId: '275514758589',
+  measurementId: 'G-1B9Y3597F6'
+};
+
+const PUBLIC_COLLECTION_META = {
+  articles: {
+    colName: 'codx_articles',
+    storageKey: STORAGE_KEYS.ARTICLES,
+    versionField: 'articlesVersion'
   },
-  {
-    id: 'comm-cmd',
-    name: 'Creatives on Media and Designs (CMD)',
-    description: 'Visual branding, UI/UX design, digital graphics, and official publication materials'
+  team: {
+    colName: 'codx_officers',
+    storageKey: STORAGE_KEYS.TEAM,
+    versionField: 'officersVersion'
   },
-  {
-    id: 'comm-dmc',
-    name: 'Documentation and Media Coverage (DMC)',
-    description: 'Event photography, videography, media production, and campus event coverage'
+  frames: {
+    colName: 'frames',
+    storageKey: STORAGE_KEYS.FRAMES,
+    versionField: 'framesVersion'
   },
-  {
-    id: 'comm-smc',
-    name: 'Social Media Committee (SMC)',
-    description: 'Digital content strategy, community engagement, and social media communications'
-  },
-  {
-    id: 'comm-prea',
-    name: 'Public Relations and External Affairs (PREA)',
-    description: 'External partnerships, organization linkages, sponsorships, and campus outreach'
-  },
-  {
-    id: 'comm-spc',
-    name: 'Secretariat and Programs Committee (SPC)',
-    description: 'Event program design, official correspondence, documentation, and assembly coordination'
-  },
-  {
-    id: 'comm-logitech',
-    name: 'Logitech (Logistics & Technical)',
-    description: 'Event logistics, venue technical setups, hardware, and audiovisual operations'
-  },
-  {
-    id: 'comm-hrc',
-    name: 'Human Resources Committee (HRC)',
-    description: 'Member onboarding, officer welfare, community culture, and internal engagement'
-  },
-  {
-    id: 'comm-general',
-    name: 'General Membership',
-    description: 'Join CODX assemblies, workshops, hackathons, and collaborative peer-learning sessions'
+  tracks: {
+    colName: 'codx_committees',
+    storageKey: STORAGE_KEYS.TRACKS,
+    versionField: 'committeesVersion'
   }
-];
+};
 
-// clean production applications list (no dummy test entries)
-const INITIAL_APPLICATIONS = [];
+function withTimeout(promise, ms = NETWORK_TIMEOUT_MS, label = 'Network request') {
+  let timer = null;
+  const timeoutPromise = new Promise((_, reject) => {
+    timer = setTimeout(() => {
+      const err = new Error(`${label} timed out. Check your connection and try again.`);
+      err.code = 'timeout';
+      reject(err);
+    }, ms);
+  });
+  return Promise.race([promise, timeoutPromise]).finally(() => {
+    if (timer) clearTimeout(timer);
+  });
+}
 
-// preset frames for the avatar generator
-const INITIAL_FRAMES = [
-  {
-    id: 'frame-1',
-    title: 'CODX Gen-2 Official Apex',
-    event: 'FEU Diliman Org Official',
-    badge: 'SIGNATURE 2026',
-    accentColor: '#a855f7',
-    styleType: 'neon-apex',
-    description: 'Minimalist neon violet edge with FEU Diliman CODX insignia'
-  },
-  {
-    id: 'frame-2',
-    title: 'FEU Tamaraw Tech Week 2026',
-    event: 'Campus Tech Festival',
-    badge: 'FEU DILIMAN',
-    accentColor: '#fbbf24',
-    styleType: 'feu-gold',
-    description: 'Gold & green ambient neon ring celebrating FEU Diliman innovation'
-  },
-  {
-    id: 'frame-3',
-    title: 'Dextron Cybernetic Visor',
-    event: 'Mascot Edition',
-    badge: 'DEXTRON // IT',
-    accentColor: '#818cf8',
-    styleType: 'dextron-visor',
-    description: 'Futuristic frosted cybernetic ring modeled after Dextron’s visor'
-  },
-  {
-    id: 'frame-4',
-    title: 'HackDiliman 2026 Vanguard',
-    event: 'Flagship Hackathon',
-    badge: 'HACKER ELITE',
-    accentColor: '#ec4899',
-    styleType: 'hack-vanguard',
-    description: 'Geometric faceted frosted bevel for registered hackathon contenders'
-  },
-  {
-    id: 'frame-5',
-    title: 'General Assembly // Member Pass',
-    event: 'Semester Induction',
-    badge: 'MEMBER PASS',
-    accentColor: '#38bdf8',
-    styleType: 'aurora-minimal',
-    description: 'Ultra-thin frosted glass rim with holographic member stamp'
-  },
-  {
-    id: 'frame-6',
-    title: 'CODX Official Member Frame',
-    event: 'FEU Diliman Edition',
-    badge: 'MEMBER PASS',
-    accentColor: '#FFD700',
-    styleType: 'custom-png',
-    overlayUrl: '/assets/frame.png',
-    description: 'Official transparent cybernetic member frame with gold & purple accents'
+function normalizeTimestamp(ts) {
+  if (!ts) return '';
+  if (typeof ts.toDate === 'function') {
+    try {
+      return ts.toDate().toISOString();
+    } catch {
+      return '';
+    }
   }
-];
-
-// Official CODX FEU Diliman Articles, Events & Facebook Dispatches (@FEUD.CODX)
-const INITIAL_ARTICLES = [
-  {
-    id: 'codx-fb-official-hub',
-    title: 'Welcome to CODX: Collective of Digital Xplorers at FEU Diliman',
-    category: 'Announcement',
-    badge: 'OFFICIAL @FEUD.CODX',
-    date: 'A.Y. 2026-2027',
-    location: 'FEU Diliman Campus',
-    author: 'CODX FEU Diliman',
-    readTime: '2 min read',
-    excerpt: 'Official student organization under the College of Computer Studies (CCS) at FEU Diliman, uniting Tamaraw builders across software engineering, creative tech, AI, and cybersecurity.',
-    content: 'Welcome to the official digital hub of the Collective of Digital Xplorers (CODX), the 2nd generation of APD under the College of Computer Studies (CCS) at FEU Diliman.\n\nFollow our official Facebook page (@FEUD.CODX) and check this bulletin for campus tech events, general assemblies, workshops, hackathons, committee recruitment updates, and community highlights.',
-    imageUrl: '/assets/codx banner.png',
-    tags: ['CODX', 'FEUDiliman', 'CCS', 'DigitalXplorers'],
-    linkUrl: '',
-    linkLabel: 'VIEW DETAILS',
-    facebookUrl: 'https://www.facebook.com/FEUD.CODX'
-  },
-  {
-    id: 'codx-fb-officers-2627',
-    title: 'Official CODX Officers & Committee Leadership Roster (A.Y. 2026-2027)',
-    category: 'Announcement',
-    badge: 'LEADERSHIP 26-27',
-    date: 'NOV 2026',
-    location: 'FEU Diliman CCS',
-    author: 'CODX Executive Board',
-    readTime: '3 min read',
-    excerpt: 'Introducing the 26 active Executive Board officers, Directors, and Committee leads serving the FEU Diliman tech community for A.Y. 2026-2027.',
-    content: 'The Collective of Digital Xplorers (CODX) proudly presents its official A.Y. 2026-2027 leadership roster at FEU Diliman, led by President Richmond A. Mones alongside the Executive Board, Committee Directors, and active officers across CCL, CMD, DMC, SMC, PREA, SPC, Logitech, and HRC.\n\nExplore the full Officers Directory on the website or visit our official Facebook page (@FEUD.CODX) for committee announcements and initiatives.',
-    imageUrl: '/assets/codx main.png',
-    tags: ['CODXOfficers', 'Leadership', 'FEUDiliman', 'AY2627'],
-    linkUrl: '#council',
-    linkLabel: 'VIEW OFFICERS',
-    facebookUrl: 'https://www.facebook.com/FEUD.CODX'
-  },
-  {
-    id: 'codx-fb-membership-pfp',
-    title: 'CODX Student Membership Application & Official Avatar Frame Blast',
-    category: 'Event',
-    badge: 'COMMUNITY DRIVE',
-    date: 'A.Y. 2026-2027',
-    location: 'FEU Diliman / Online Portal',
-    author: 'CODX SMC & CMD',
-    readTime: '2 min read',
-    excerpt: 'Show your Tamaraw tech pride with the official CODX avatar frame and submit your student membership application across 8 specialized committees.',
-    content: 'Ready to build, design, and innovate with fellow Tamaraws? Student membership applications for CODX FEU Diliman are open across all 8 official committees and General Membership.\n\nUse the built-in PFP Frame Generator on either the Full 3D site or CODX Lite Edition to wear the official CODX member frame on Facebook, Discord, and GitHub, then share your framed profile alongside @FEUD.CODX!',
-    imageUrl: '/assets/frame.png',
-    tags: ['JoinCODX', 'DPBlast', 'PFPFrame', 'FEUDiliman'],
-    linkUrl: '#pfp-forge',
-    linkLabel: 'TRY PFP FRAME',
-    facebookUrl: 'https://www.facebook.com/FEUD.CODX'
-  }
-];
-
-// Official CODX Masterlist of Officers (Collective of Digital Xplorers - FEU Diliman)
-const INITIAL_TEAM = [
-  // --- EXECUTIVE BOARD (7 Active) ---
-  {
-    id: 'officer-1',
-    name: 'Richmond A. Mones',
-    role: 'President',
-    division: 'Executive Board',
-    badge: 'PRESIDENT',
-    category: 'EXEC',
-    course: 'BSIT-WMA',
-    year: '2nd Year',
-    courseYear: 'BSIT-WMA • 2nd Year',
-    bio: 'President of the Collective of Digital Xplorers (CODX) at FEU Diliman.',
-    github: '',
-    linkedin: '',
-    facebook: '',
-    website: '',
-    avatar: null,
-    tags: ['Executive Board', 'President', 'BSIT-WMA']
-  },
-  {
-    id: 'officer-2',
-    name: 'Lindbergh E. Falqueza II',
-    role: 'Vice President - IT',
-    division: 'Executive Board',
-    badge: 'EXEC BOARD',
-    category: 'EXEC',
-    course: 'BSIT-CST',
-    year: '3rd Year',
-    courseYear: 'BSIT-CST • 3rd Year',
-    bio: 'Vice President for Information Technology of CODX at FEU Diliman.',
-    github: '',
-    linkedin: '',
-    facebook: '',
-    website: '',
-    avatar: null,
-    tags: ['Executive Board', 'VP-IT', 'BSIT-CST']
-  },
-  {
-    id: 'officer-3',
-    name: 'Paul V. Ladera',
-    role: 'Vice President - CS',
-    division: 'Executive Board',
-    badge: 'EXEC BOARD',
-    category: 'EXEC',
-    course: 'BSCS-SE',
-    year: '2nd Year',
-    courseYear: 'BSCS-SE • 2nd Year',
-    bio: 'Vice President for Computer Science of CODX at FEU Diliman.',
-    github: '',
-    linkedin: '',
-    facebook: '',
-    website: '',
-    avatar: null,
-    tags: ['Executive Board', 'VP-CS', 'BSCS-SE']
-  },
-  {
-    id: 'officer-4',
-    name: 'Luigi Matteo Sandino S. Bautista',
-    role: 'Vice President - Externals',
-    division: 'Executive Board',
-    badge: 'EXEC BOARD',
-    category: 'EXEC',
-    course: 'BSIT-AGD',
-    year: '2nd Year',
-    courseYear: 'BSIT-AGD • 2nd Year',
-    bio: 'Vice President for External Affairs of CODX at FEU Diliman.',
-    github: '',
-    linkedin: '',
-    facebook: '',
-    website: '',
-    avatar: null,
-    tags: ['Executive Board', 'VP-Externals', 'BSIT-AGD']
-  },
-  {
-    id: 'officer-5',
-    name: 'John Paul Osias',
-    role: 'Vice President - Marketing',
-    division: 'Executive Board',
-    badge: 'EXEC BOARD',
-    category: 'EXEC',
-    course: 'BSIT-WMA',
-    year: '4th Year',
-    courseYear: 'BSIT-WMA • 4th Year',
-    bio: 'Vice President for Marketing of CODX at FEU Diliman.',
-    github: '',
-    linkedin: '',
-    facebook: '',
-    website: '',
-    avatar: null,
-    tags: ['Executive Board', 'VP-Marketing', 'BSIT-WMA']
-  },
-  {
-    id: 'officer-6',
-    name: 'Giulia Margaux Villanueva',
-    role: 'Vice President - Finance',
-    division: 'Executive Board',
-    badge: 'EXEC BOARD',
-    category: 'EXEC',
-    course: 'BSIT-AGD',
-    year: '3rd Year',
-    courseYear: 'BSIT-AGD • 3rd Year',
-    bio: 'Vice President for Finance of CODX at FEU Diliman.',
-    github: '',
-    linkedin: '',
-    facebook: '',
-    website: '',
-    avatar: null,
-    tags: ['Executive Board', 'VP-Finance', 'BSIT-AGD']
-  },
-  {
-    id: 'officer-7',
-    name: 'Aldous Irvin D. Ali',
-    role: 'Secretary',
-    division: 'Executive Board',
-    badge: 'EXEC BOARD',
-    category: 'EXEC',
-    course: 'BSIT-CST',
-    year: '2nd Year',
-    courseYear: 'BSIT-CST • 2nd Year',
-    bio: 'Executive Secretary of CODX at FEU Diliman.',
-    github: '',
-    linkedin: '',
-    facebook: '',
-    website: '',
-    avatar: null,
-    tags: ['Executive Board', 'Secretary', 'BSIT-CST']
-  },
-
-  // --- DIRECTORS (3 Active) ---
-  {
-    id: 'officer-8',
-    name: 'Benedict P. Navarro',
-    role: 'Director for DMC',
-    division: 'Documentation and Media Coverage',
-    badge: 'DIRECTOR',
-    category: 'DIRECTOR',
-    course: 'BSIT-WMA',
-    year: '2nd Year',
-    courseYear: 'BSIT-WMA • 2nd Year',
-    bio: 'Director for Documentation and Media Coverage (DMC) at CODX FEU Diliman.',
-    github: '',
-    linkedin: '',
-    facebook: '',
-    website: '',
-    avatar: null,
-    tags: ['Directors', 'DMC', 'BSIT-WMA']
-  },
-  {
-    id: 'officer-9',
-    name: 'Miyaka Maxene S. Porlares',
-    role: 'Director for CMD',
-    division: 'Creatives on Media and Designs',
-    badge: 'DIRECTOR',
-    category: 'DIRECTOR',
-    course: 'BSIT-WMA',
-    year: '1st Year',
-    courseYear: 'BSIT-WMA • 1st Year',
-    bio: 'Director for Creatives on Media and Designs (CMD) at CODX FEU Diliman.',
-    github: '',
-    linkedin: '',
-    facebook: '',
-    website: '',
-    avatar: null,
-    tags: ['Directors', 'CMD', 'BSIT-WMA']
-  },
-  {
-    id: 'officer-10',
-    name: 'Tyrone T. Saplala',
-    role: 'Director for CCL',
-    division: 'Committee of Codes and Languages',
-    badge: 'DIRECTOR',
-    category: 'DIRECTOR',
-    course: 'BSCS-SE',
-    year: '1st Year',
-    courseYear: 'BSCS-SE • 1st Year',
-    bio: 'Director for the Committee of Codes and Languages (CCL) at CODX FEU Diliman.',
-    github: '',
-    linkedin: '',
-    facebook: '',
-    website: '',
-    avatar: null,
-    tags: ['Directors', 'CCL', 'BSCS-SE']
-  },
-
-  // --- SOCIAL MEDIA COMMITTEE (2 Active) ---
-  {
-    id: 'officer-11',
-    name: 'Samantha Nicole M. Banagan',
-    role: 'SMC Rookie',
-    division: 'Social Media Committee',
-    badge: 'SMC',
-    category: 'COMMITTEE',
-    course: 'BSIT-WMA',
-    year: '1st Year',
-    courseYear: 'BSIT-WMA • 1st Year',
-    bio: 'Social Media Committee officer at CODX FEU Diliman.',
-    github: '',
-    linkedin: '',
-    facebook: '',
-    website: '',
-    avatar: null,
-    tags: ['SMC', 'Social Media', 'BSIT-WMA']
-  },
-  {
-    id: 'officer-12',
-    name: 'Mikaella Angelic S. Delos Santos',
-    role: 'SMC Rookie',
-    division: 'Social Media Committee',
-    badge: 'SMC',
-    category: 'COMMITTEE',
-    course: 'BSIT-WMA',
-    year: '1st Year',
-    courseYear: 'BSIT-WMA • 1st Year',
-    bio: 'Social Media Committee officer at CODX FEU Diliman.',
-    github: '',
-    linkedin: '',
-    facebook: '',
-    website: '',
-    avatar: null,
-    tags: ['SMC', 'Social Media', 'BSIT-WMA']
-  },
-
-  // --- PUBLIC RELATIONS AND EXTERNAL AFFAIRS (2 Active) ---
-  {
-    id: 'officer-13',
-    name: 'Michael Angelo Tagle',
-    role: 'PREA Rookie',
-    division: 'Public Relations and External Affairs',
-    badge: 'PREA',
-    category: 'COMMITTEE',
-    course: 'BSIT-AGD',
-    year: '2nd Year',
-    courseYear: 'BSIT-AGD • 2nd Year',
-    bio: 'Public Relations and External Affairs officer at CODX FEU Diliman.',
-    github: '',
-    linkedin: '',
-    facebook: '',
-    website: '',
-    avatar: null,
-    tags: ['PREA', 'External Affairs', 'BSIT-AGD']
-  },
-  {
-    id: 'officer-14',
-    name: 'Ralph Jason B. Pascual',
-    role: 'PREA Rookie',
-    division: 'Public Relations and External Affairs',
-    badge: 'PREA',
-    category: 'COMMITTEE',
-    course: 'BSIT-WMA',
-    year: '1st Year',
-    courseYear: 'BSIT-WMA • 1st Year',
-    bio: 'Public Relations and External Affairs officer at CODX FEU Diliman.',
-    github: '',
-    linkedin: '',
-    facebook: '',
-    website: '',
-    avatar: null,
-    tags: ['PREA', 'External Affairs', 'BSIT-WMA']
-  },
-
-  // --- DOCUMENTATION AND MEDIA COVERAGE (3 Active) ---
-  {
-    id: 'officer-15',
-    name: 'Darryl Jhim L. Francisco',
-    role: 'DMC Senior',
-    division: 'Documentation and Media Coverage',
-    badge: 'DMC',
-    category: 'COMMITTEE',
-    course: 'BSIT-WMA',
-    year: '4th Year',
-    courseYear: 'BSIT-WMA • 4th Year',
-    bio: 'Documentation and Media Coverage Senior officer at CODX FEU Diliman.',
-    github: '',
-    linkedin: '',
-    facebook: '',
-    website: '',
-    avatar: null,
-    tags: ['DMC', 'Media Coverage', 'BSIT-WMA']
-  },
-  {
-    id: 'officer-16',
-    name: 'Lariza Chiles I. Mamon',
-    role: 'DMC Junior',
-    division: 'Documentation and Media Coverage',
-    badge: 'DMC',
-    category: 'COMMITTEE',
-    course: 'BSIT-AGD',
-    year: '2nd Year',
-    courseYear: 'BSIT-AGD • 2nd Year',
-    bio: 'Documentation and Media Coverage Junior officer at CODX FEU Diliman.',
-    github: '',
-    linkedin: '',
-    facebook: '',
-    website: '',
-    avatar: null,
-    tags: ['DMC', 'Media Coverage', 'BSIT-AGD']
-  },
-  {
-    id: 'officer-17',
-    name: 'Stephanie C. Estal',
-    role: 'DMC Rookie',
-    division: 'Documentation and Media Coverage',
-    badge: 'DMC',
-    category: 'COMMITTEE',
-    course: 'BSIT-CST',
-    year: '1st Year',
-    courseYear: 'BSIT-CST • 1st Year',
-    bio: 'Documentation and Media Coverage officer at CODX FEU Diliman.',
-    github: '',
-    linkedin: '',
-    facebook: '',
-    website: '',
-    avatar: null,
-    tags: ['DMC', 'Media Coverage', 'BSIT-CST']
-  },
-
-  // --- COMMITTEE OF CODES AND LANGUAGES (1 Active) ---
-  {
-    id: 'officer-18',
-    name: 'Joshua Benedict V. Cruz',
-    role: 'CCL Junior',
-    division: 'Committee of Codes and Languages',
-    badge: 'CCL',
-    category: 'COMMITTEE',
-    course: 'BSIT-WMA',
-    year: '2nd Year',
-    courseYear: 'BSIT-WMA • 2nd Year',
-    bio: 'Committee of Codes and Languages Junior officer at CODX FEU Diliman.',
-    github: '',
-    linkedin: '',
-    facebook: '',
-    website: '',
-    avatar: null,
-    tags: ['CCL', 'Codes & Languages', 'BSIT-WMA']
-  },
-
-  // --- CREATIVES ON MEDIA AND DESIGNS (3 Active) ---
-  {
-    id: 'officer-19',
-    name: 'Janaya Keinisha L. Nisperos',
-    role: 'CMD Junior',
-    division: 'Creatives on Media and Designs',
-    badge: 'CMD',
-    category: 'COMMITTEE',
-    course: 'BSIT-WMA',
-    year: '2nd Year',
-    courseYear: 'BSIT-WMA • 2nd Year',
-    bio: 'Creatives on Media and Designs Junior officer at CODX FEU Diliman.',
-    github: '',
-    linkedin: '',
-    facebook: '',
-    website: '',
-    avatar: null,
-    tags: ['CMD', 'Creatives', 'BSIT-WMA']
-  },
-  {
-    id: 'officer-20',
-    name: 'Avery Neliel H. Tolentino',
-    role: 'CMD Rookie',
-    division: 'Creatives on Media and Designs',
-    badge: 'CMD',
-    category: 'COMMITTEE',
-    course: 'BSCS-SE',
-    year: '1st Year',
-    courseYear: 'BSCS-SE • 1st Year',
-    bio: 'Creatives on Media and Designs officer at CODX FEU Diliman.',
-    github: '',
-    linkedin: '',
-    facebook: '',
-    website: '',
-    avatar: null,
-    tags: ['CMD', 'Creatives', 'BSCS-SE']
-  },
-  {
-    id: 'officer-21',
-    name: 'Zoe Joy M. Reloj',
-    role: 'CMD Rookie',
-    division: 'Creatives on Media and Designs',
-    badge: 'CMD',
-    category: 'COMMITTEE',
-    course: 'BSIT-WMA',
-    year: '2nd Year',
-    courseYear: 'BSIT-WMA • 2nd Year',
-    bio: 'Creatives on Media and Designs officer at CODX FEU Diliman.',
-    github: '',
-    linkedin: '',
-    facebook: '',
-    website: '',
-    avatar: null,
-    tags: ['CMD', 'Creatives', 'BSIT-WMA']
-  },
-
-  // --- SECRETARIAT AND PROGRAMS COMMITTEE (2 Active) ---
-  {
-    id: 'officer-22',
-    name: 'Reneanne Claire O. Guilas',
-    role: 'SPC Senior',
-    division: 'Secretariat and Programs Committee',
-    badge: 'SPC',
-    category: 'COMMITTEE',
-    course: 'BSIT-WMA',
-    year: '4th Year',
-    courseYear: 'BSIT-WMA • 4th Year',
-    bio: 'Secretariat and Programs Committee Senior officer at CODX FEU Diliman.',
-    github: '',
-    linkedin: '',
-    facebook: '',
-    website: '',
-    avatar: null,
-    tags: ['SPC', 'Secretariat & Programs', 'BSIT-WMA']
-  },
-  {
-    id: 'officer-23',
-    name: 'Jon Yusef O. Baria',
-    role: 'SPC Rookie',
-    division: 'Secretariat and Programs Committee',
-    badge: 'SPC',
-    category: 'COMMITTEE',
-    course: 'BSIT-CST',
-    year: '1st Year',
-    courseYear: 'BSIT-CST • 1st Year',
-    bio: 'Secretariat and Programs Committee officer at CODX FEU Diliman.',
-    github: '',
-    linkedin: '',
-    facebook: '',
-    website: '',
-    avatar: null,
-    tags: ['SPC', 'Secretariat & Programs', 'BSIT-CST']
-  },
-
-  // --- LOGITECH (2 Active) ---
-  {
-    id: 'officer-24',
-    name: 'Tay Shaun Russ Tiria',
-    role: 'Logitech Junior',
-    division: 'Logitech Committee',
-    badge: 'LOGITECH',
-    category: 'COMMITTEE',
-    course: 'BSIT-WMA',
-    year: '2nd Year',
-    courseYear: 'BSIT-WMA • 2nd Year',
-    bio: 'Logitech Committee Junior officer at CODX FEU Diliman.',
-    github: '',
-    linkedin: '',
-    facebook: '',
-    website: '',
-    avatar: null,
-    tags: ['Logitech', 'Logistics & Tech', 'BSIT-WMA']
-  },
-  {
-    id: 'officer-25',
-    name: 'Anthony J. Mendoza',
-    role: 'Logitech Rookie',
-    division: 'Logitech Committee',
-    badge: 'LOGITECH',
-    category: 'COMMITTEE',
-    course: 'BSCS-SE',
-    year: '1st Year',
-    courseYear: 'BSCS-SE • 1st Year',
-    bio: 'Logitech Committee officer at CODX FEU Diliman.',
-    github: '',
-    linkedin: '',
-    facebook: '',
-    website: '',
-    avatar: null,
-    tags: ['Logitech', 'Logistics & Tech', 'BSCS-SE']
-  },
-
-  // --- HUMAN RESOURCES COMMITTEE (1 Active) ---
-  {
-    id: 'officer-26',
-    name: 'Karl Anthony M. Fernandez',
-    role: 'HRC Rookie',
-    division: 'Human Resources Committee',
-    badge: 'HRC',
-    category: 'COMMITTEE',
-    course: 'BSCS-SE',
-    year: '2nd Year',
-    courseYear: 'BSCS-SE • 2nd Year',
-    bio: 'Human Resources Committee officer at CODX FEU Diliman.',
-    github: '',
-    linkedin: '',
-    facebook: '',
-    website: '',
-    avatar: null,
-    tags: ['HRC', 'Human Resources', 'BSCS-SE']
-  }
-];
+  return String(ts);
+}
 
 class FirebaseDataService {
   constructor() {
@@ -712,13 +130,33 @@ class FirebaseDataService {
       team: [],
       frames: [],
       tracks: [],
-      applications: []
+      applications: [],
+      activeEvent: []
     };
-    this._seededCols = {};
+    this.publicListeners = {
+      articles: new Set(),
+      team: new Set(),
+      frames: new Set(),
+      tracks: new Set(),
+      activeEvent: new Set()
+    };
+    this._publicState = {
+      articles: { items: [], loading: true, isCachedFallback: false, error: null, syncedAt: null },
+      team: { items: [], loading: true, isCachedFallback: false, error: null, syncedAt: null },
+      frames: { items: [], loading: false, isCachedFallback: false, error: null, syncedAt: null, requested: false },
+      tracks: { items: [], loading: true, isCachedFallback: false, error: null, syncedAt: null },
+      activeEvent: { data: DEFAULT_ACTIVE_EVENT, loading: true, isCachedFallback: false, error: null }
+    };
+    this._manifestCache = null;
+    this._manifestPromise = null;
+    this._collectionPromises = {};
+    this._memCache = {};
     this.init();
   }
 
   init() {
+    this._purgeLegacyCaches();
+
     const savedConfig = this.getFirebaseConfig();
     if (savedConfig && savedConfig.apiKey && savedConfig.projectId) {
       try {
@@ -727,66 +165,83 @@ class FirebaseDataService {
         } else {
           this.app = getApp();
         }
-        this.db = getFirestore(this.app);
+        try {
+          this.db = initializeFirestore(this.app, {
+            localCache: persistentLocalCache({
+              tabManager: persistentMultipleTabManager()
+            })
+          });
+        } catch {
+          this.db = getFirestore(this.app);
+        }
         this.auth = getAuth(this.app);
-        setPersistence(this.auth, browserSessionPersistence).catch(() => {});
+        setPersistence(this.auth, browserSessionPersistence).catch(() => { });
         this.isFirebaseReady = true;
       } catch (err) {
         console.warn('[CODX Firebase] Cloud initialization fallback:', err);
         this.isFirebaseReady = false;
       }
     }
+  }
 
-    // seed localstorage with defaults so dev mode works right away
+  _purgeLegacyCaches() {
     try {
-      const storedArticles = localStorage.getItem(STORAGE_KEYS.ARTICLES);
-      if (!storedArticles) {
-        localStorage.setItem(STORAGE_KEYS.ARTICLES, JSON.stringify(INITIAL_ARTICLES));
-      } else {
-        // keep stored articles as-is
-      }
-
-      const storedTeam = localStorage.getItem(STORAGE_KEYS.TEAM);
-      if (!storedTeam) {
-        localStorage.setItem(STORAGE_KEYS.TEAM, JSON.stringify(INITIAL_TEAM));
-      } else {
-        const parsedTeam = JSON.parse(storedTeam);
-        const cleanedTeam = parsedTeam.map(m => {
-          if (m.avatar && m.avatar.includes('/assets/')) {
-            return { ...m, avatar: null };
+      LEGACY_STORAGE_KEYS.forEach((key) => {
+        localStorage.removeItem(key);
+      });
+      // Also purge any v3 cache entries whose schemaVersion doesn't match
+      Object.values(STORAGE_KEYS).forEach((key) => {
+        if (!key.startsWith('codx_cache_v3_')) return;
+        const raw = localStorage.getItem(key);
+        if (!raw) return;
+        try {
+          const parsed = JSON.parse(raw);
+          if (!parsed || parsed.schemaVersion !== CACHE_SCHEMA_VERSION) {
+            localStorage.removeItem(key);
           }
-          return m;
-        });
-        localStorage.setItem(STORAGE_KEYS.TEAM, JSON.stringify(cleanedTeam));
-      }
-
-      const storedFrames = localStorage.getItem(STORAGE_KEYS.FRAMES);
-      if (!storedFrames) {
-        localStorage.setItem(STORAGE_KEYS.FRAMES, JSON.stringify(INITIAL_FRAMES));
-      } else {
-        const parsedFrames = JSON.parse(storedFrames);
-        const cleanedFrames = parsedFrames.map(f => {
-          if (f.overlayUrl && f.overlayUrl.includes('logo pin.png')) {
-            return { ...f, overlayUrl: '/assets/frame.png', title: 'CODX Official Member Frame' };
-          }
-          return f;
-        });
-        localStorage.setItem(STORAGE_KEYS.FRAMES, JSON.stringify(cleanedFrames));
-      }
-
-      if (!localStorage.getItem(STORAGE_KEYS.TRACKS)) {
-        localStorage.setItem(STORAGE_KEYS.TRACKS, JSON.stringify(INITIAL_TRACKS));
-      }
-
-      if (!localStorage.getItem(STORAGE_KEYS.APPLICATIONS)) {
-        localStorage.setItem(STORAGE_KEYS.APPLICATIONS, JSON.stringify(INITIAL_APPLICATIONS));
-      }
-    } catch (e) {
-      console.warn('Storage sync issue:', e);
+        } catch {
+          localStorage.removeItem(key);
+        }
+      });
+    } catch {
+      // ignore storage access issues (e.g., iOS Private Mode)
     }
   }
 
-  // Helper to sort Firestore docs cleanly and seed default items before first mutation
+  _readVersionedCache(storageKey) {
+    if (this._memCache[storageKey]?.schemaVersion === CACHE_SCHEMA_VERSION) {
+      return this._memCache[storageKey];
+    }
+    try {
+      const raw = localStorage.getItem(storageKey);
+      if (!raw) return null;
+      const parsed = JSON.parse(raw);
+      if (!parsed || parsed.schemaVersion !== CACHE_SCHEMA_VERSION) {
+        localStorage.removeItem(storageKey);
+        return null;
+      }
+      this._memCache[storageKey] = parsed;
+      return parsed;
+    } catch {
+      return null;
+    }
+  }
+
+  _writeVersionedCache(storageKey, payload) {
+    const entry = {
+      schemaVersion: CACHE_SCHEMA_VERSION,
+      syncedAt: Date.now(),
+      ...payload
+    };
+    this._memCache[storageKey] = entry;
+    try {
+      localStorage.setItem(storageKey, JSON.stringify(entry));
+    } catch (err) {
+      console.warn(`Cache save warning for ${storageKey}:`, err);
+    }
+    return entry;
+  }
+
   _sortDocs(items) {
     return items.slice().sort((a, b) => {
       const oa = typeof a._order === 'number' ? a._order : 999999;
@@ -795,26 +250,27 @@ class FirebaseDataService {
     });
   }
 
-  _safeSetLocal(key, value) {
-    if (!this._memCache) this._memCache = {};
-    this._memCache[key] = value;
-    try {
-      localStorage.setItem(key, JSON.stringify(value));
-    } catch (err) {
-      console.warn(`localStorage quota warning for ${key}:`, err);
-    }
-  }
-
-  _safeGetLocal(key, fallback) {
-    if (this._memCache && Array.isArray(this._memCache[key])) {
+  _safeGetLocalAdminList(key) {
+    if (Array.isArray(this._memCache[key])) {
       return this._memCache[key];
     }
-    try {
-      const data = localStorage.getItem(key);
-      return data ? JSON.parse(data) : fallback;
-    } catch {
-      return fallback;
+    const cached = this._readVersionedCache(key);
+    return cached && Array.isArray(cached.items) ? cached.items : [];
+  }
+
+  _safeSetLocalAdminList(key, items, version = null) {
+    this._memCache[key] = items;
+    if (key === STORAGE_KEYS.APPLICATIONS) {
+      try {
+        localStorage.setItem(key, JSON.stringify({ schemaVersion: CACHE_SCHEMA_VERSION, syncedAt: Date.now(), items }));
+      } catch { }
+      return;
     }
+    const prev = this._readVersionedCache(key);
+    this._writeVersionedCache(key, {
+      version: version != null ? version : (prev?.version ?? null),
+      items
+    });
   }
 
   _cleanDoc(obj) {
@@ -825,11 +281,323 @@ class FirebaseDataService {
     return out;
   }
 
-  // Transparent-safe image optimizer so high-res PNG frames & photos always fit Firestore's 1 MiB limit
+  _emitPublicState(key) {
+    const snap = this._publicState[key];
+    const listeners = this.publicListeners[key];
+    if (!listeners) return;
+    listeners.forEach((cb) => {
+      try {
+        cb({ ...snap });
+      } catch (err) {
+        console.warn(`[CODX listener error] ${key}:`, err);
+      }
+    });
+  }
+
+  // Fetches site_config/public_manifest (1 read shared across all public collections & active event banner)
+  async ensurePublicManifest(forceRefresh = false) {
+    if (!forceRefresh && this._manifestCache) {
+      return this._manifestCache;
+    }
+    if (!forceRefresh && this._manifestPromise) {
+      return this._manifestPromise;
+    }
+
+    const runner = (async () => {
+      if (!this.isFirebaseReady || !this.db) {
+        const err = new Error('Database unavailable.');
+        this._manifestCache = { ok: false, exists: false, error: err };
+        return this._manifestCache;
+      }
+
+      try {
+        let snap = null;
+        try {
+          snap = await withTimeout(
+            getDocFromServer(doc(this.db, 'site_config', 'public_manifest')),
+            NETWORK_TIMEOUT_MS,
+            'Sync check'
+          );
+        } catch (manifestErr) {
+          // If updated firestore.rules haven't been deployed yet, fall through cleanly to direct reads
+          if (!manifestErr || manifestErr.code !== 'permission-denied') {
+            throw manifestErr;
+          }
+        }
+
+        if (snap && snap.exists()) {
+          const data = snap.data() || {};
+          const activeEvent = {
+            ...DEFAULT_ACTIVE_EVENT,
+            ...(data.activeEvent || {}),
+            updatedAt: normalizeTimestamp(data.updatedAt)
+          };
+          this._writeVersionedCache(STORAGE_KEYS.ACTIVE_EVENT, { activeEvent });
+          this._manifestCache = {
+            ok: true,
+            exists: true,
+            articlesVersion: typeof data.articlesVersion === 'number' ? data.articlesVersion : 0,
+            officersVersion: typeof data.officersVersion === 'number' ? data.officersVersion : 0,
+            framesVersion: typeof data.framesVersion === 'number' ? data.framesVersion : 0,
+            committeesVersion: typeof data.committeesVersion === 'number' ? data.committeesVersion : 0,
+            activeEvent,
+            error: null
+          };
+          return this._manifestCache;
+        }
+
+        // Fallback if public_manifest has not been created or rules are not deployed yet: read active_event once
+        let fallbackEvent = DEFAULT_ACTIVE_EVENT;
+        try {
+          const evSnap = await withTimeout(
+            getDocFromServer(doc(this.db, 'site_config', 'active_event')),
+            NETWORK_TIMEOUT_MS,
+            'Event config check'
+          );
+          if (evSnap.exists()) {
+            const evData = evSnap.data() || {};
+            fallbackEvent = {
+              ...DEFAULT_ACTIVE_EVENT,
+              ...evData,
+              updatedAt: normalizeTimestamp(evData.updatedAt)
+            };
+            this._writeVersionedCache(STORAGE_KEYS.ACTIVE_EVENT, { activeEvent: fallbackEvent });
+          }
+        } catch {
+          // ignore if active_event missing or denied
+        }
+
+        this._manifestCache = {
+          ok: true,
+          exists: false,
+          articlesVersion: null,
+          officersVersion: null,
+          framesVersion: null,
+          committeesVersion: null,
+          activeEvent: fallbackEvent,
+          error: null
+        };
+        return this._manifestCache;
+      } catch (err) {
+        this._manifestCache = {
+          ok: false,
+          exists: false,
+          error: err
+        };
+        return this._manifestCache;
+      } finally {
+        this._manifestPromise = null;
+      }
+    })();
+
+    this._manifestPromise = runner;
+    return runner;
+  }
+
+  /**
+   * Public one-time collection loader gated by site_config/public_manifest.
+   * Zero extra Firestore reads when cached schemaVersion + collection version match manifest.
+   * Never returns hardcoded seeds; empty Firestore collections return [].
+   */
+  async loadPublicCollection(colKey, { forceRefresh = false } = {}) {
+    const meta = PUBLIC_COLLECTION_META[colKey];
+    if (!meta) return { items: [], loading: false, isCachedFallback: false, error: 'Unknown collection' };
+
+    if (!forceRefresh && this._collectionPromises[colKey]) {
+      return this._collectionPromises[colKey];
+    }
+
+    this._publicState[colKey] = {
+      ...this._publicState[colKey],
+      loading: true,
+      error: null,
+      requested: true
+    };
+    this._emitPublicState(colKey);
+
+    const run = (async () => {
+      try {
+        const manifest = await this.ensurePublicManifest(forceRefresh);
+        const cached = this._readVersionedCache(meta.storageKey);
+
+        if (!manifest.ok) {
+          if (cached && Array.isArray(cached.items)) {
+            this._publicState[colKey] = {
+              items: cached.items,
+              loading: false,
+              isCachedFallback: true,
+              error: null,
+              syncedAt: cached.syncedAt,
+              requested: true
+            };
+          } else {
+            this._publicState[colKey] = {
+              items: [],
+              loading: false,
+              isCachedFallback: false,
+              error: manifest.error?.message || 'Unable to connect to the server. Please retry.',
+              syncedAt: null,
+              requested: true
+            };
+          }
+          this._emitPublicState(colKey);
+          return this._publicState[colKey];
+        }
+
+        const manifestVersion = manifest[meta.versionField];
+        if (
+          !forceRefresh &&
+          manifest.exists &&
+          typeof manifestVersion === 'number' &&
+          cached &&
+          cached.version === manifestVersion &&
+          Array.isArray(cached.items)
+        ) {
+          this._publicState[colKey] = {
+            items: cached.items,
+            loading: false,
+            isCachedFallback: false,
+            error: null,
+            syncedAt: cached.syncedAt,
+            requested: true
+          };
+          this._emitPublicState(colKey);
+          return this._publicState[colKey];
+        }
+
+        // Manifest version changed or first load: fetch directly from server
+        const snap = await withTimeout(
+          getDocsFromServer(collection(this.db, meta.colName)),
+          NETWORK_TIMEOUT_MS,
+          `Loading ${colKey}`
+        );
+
+        const items = this._sortDocs(
+          snap.docs.map((d) => ({
+            ...d.data(),
+            id: d.id,
+            createdAt: normalizeTimestamp(d.data()?.createdAt)
+          }))
+        );
+
+        const written = this._writeVersionedCache(meta.storageKey, {
+          version: manifest.exists && typeof manifestVersion === 'number' ? manifestVersion : null,
+          items
+        });
+
+        this._publicState[colKey] = {
+          items,
+          loading: false,
+          isCachedFallback: false,
+          error: null,
+          syncedAt: written.syncedAt,
+          requested: true
+        };
+        this._emitPublicState(colKey);
+        return this._publicState[colKey];
+      } catch (err) {
+        const cached = this._readVersionedCache(meta.storageKey);
+        if (cached && Array.isArray(cached.items)) {
+          this._publicState[colKey] = {
+            items: cached.items,
+            loading: false,
+            isCachedFallback: true,
+            error: null,
+            syncedAt: cached.syncedAt,
+            requested: true
+          };
+        } else {
+          this._publicState[colKey] = {
+            items: [],
+            loading: false,
+            isCachedFallback: false,
+            error: err?.message || 'Could not load data from server. Tap Retry.',
+            syncedAt: null,
+            requested: true
+          };
+        }
+        this._emitPublicState(colKey);
+        return this._publicState[colKey];
+      } finally {
+        delete this._collectionPromises[colKey];
+      }
+    })();
+
+    this._collectionPromises[colKey] = run;
+    return run;
+  }
+
+  subscribePublicCollection(colKey, callback, { autoFetch = true } = {}) {
+    if (!this.publicListeners[colKey]) {
+      this.publicListeners[colKey] = new Set();
+    }
+    this.publicListeners[colKey].add(callback);
+    callback({ ...this._publicState[colKey] });
+
+    if (autoFetch) {
+      this.loadPublicCollection(colKey);
+    }
+
+    return () => {
+      this.publicListeners[colKey].delete(callback);
+    };
+  }
+
+  async loadPublicActiveEvent(forceRefresh = false) {
+    try {
+      const manifest = await this.ensurePublicManifest(forceRefresh);
+      if (manifest.ok) {
+        this._publicState.activeEvent = {
+          data: manifest.activeEvent || DEFAULT_ACTIVE_EVENT,
+          loading: false,
+          isCachedFallback: false,
+          error: null
+        };
+      } else {
+        const cached = this._readVersionedCache(STORAGE_KEYS.ACTIVE_EVENT);
+        this._publicState.activeEvent = {
+          data: cached?.activeEvent || DEFAULT_ACTIVE_EVENT,
+          loading: false,
+          isCachedFallback: Boolean(cached?.activeEvent),
+          error: manifest.error?.message || null
+        };
+      }
+    } catch {
+      const cached = this._readVersionedCache(STORAGE_KEYS.ACTIVE_EVENT);
+      this._publicState.activeEvent = {
+        data: cached?.activeEvent || DEFAULT_ACTIVE_EVENT,
+        loading: false,
+        isCachedFallback: Boolean(cached?.activeEvent),
+        error: null
+      };
+    }
+    this._emitPublicState('activeEvent');
+    return this._publicState.activeEvent;
+  }
+
+  subscribePublicActiveEvent(callback) {
+    this.publicListeners.activeEvent.add(callback);
+    callback({ ...this._publicState.activeEvent });
+    this.loadPublicActiveEvent();
+    return () => {
+      this.publicListeners.activeEvent.delete(callback);
+    };
+  }
+
+  async retryPublicSync() {
+    this._manifestCache = null;
+    await this.loadPublicActiveEvent(true);
+    const activeKeys = ['articles', 'team', 'tracks'];
+    if (this._publicState.frames.requested) activeKeys.push('frames');
+    await Promise.all(activeKeys.map((k) => this.loadPublicCollection(k, { forceRefresh: true })));
+  }
+
+  // Transparent-safe image optimizer. Defaults tuned for lean Firestore egress;
+  // Admin frame overlays use 600x600 maxDim and ~210k chars (~155 KB binary transparent WebP).
   async optimizeImageDataUrl(fileOrDataUrl, options = {}) {
     if (!fileOrDataUrl) return '';
-    const maxDimStart = options.maxDim || 900;
-    const maxChars = options.maxChars || 680000;
+    const maxDimStart = options.maxDim || 600;
+    const maxChars = options.maxChars || 210000;
     const keepAlpha = options.keepAlpha !== false;
 
     if (typeof fileOrDataUrl === 'string') {
@@ -841,7 +609,7 @@ class FirebaseDataService {
       let objectUrl = null;
       const cleanup = () => {
         if (objectUrl) {
-          try { URL.revokeObjectURL(objectUrl); } catch {}
+          try { URL.revokeObjectURL(objectUrl); } catch { }
           objectUrl = null;
         }
       };
@@ -851,8 +619,11 @@ class FirebaseDataService {
         try {
           const origW = img.naturalWidth || img.width || 600;
           const origH = img.naturalHeight || img.height || 600;
-          const dims = [maxDimStart, 720, 600, 480];
-          const qualities = [0.9, 0.82, 0.72, 0.62];
+          const dims = [maxDimStart, 540, 480, 400].filter(
+            (v, idx, arr) => v <= maxDimStart && arr.indexOf(v) === idx
+          );
+          if (dims.length === 0) dims.push(maxDimStart);
+          const qualities = [0.92, 0.85, 0.78, 0.7, 0.62];
           let best = '';
 
           for (const targetDim of dims) {
@@ -870,7 +641,6 @@ class FirebaseDataService {
             ctx.drawImage(img, 0, 0, w, h);
 
             for (const q of qualities) {
-              // image/webp preserves full 8-bit alpha transparency at ~10x smaller size than PNG
               let candidate = canvas.toDataURL('image/webp', q);
               if (!candidate.startsWith('data:image/webp')) {
                 candidate = keepAlpha
@@ -884,7 +654,6 @@ class FirebaseDataService {
                 return;
               }
               if (candidate.startsWith('data:image/png')) {
-                // PNG ignores quality argument, so step down dimension instead
                 break;
               }
             }
@@ -919,94 +688,85 @@ class FirebaseDataService {
     });
   }
 
-  async _ensureSeeded(colName, localGetter) {
-    if (!this.isFirebaseReady || !this.db || this._seededCols[colName]) return;
-    try {
-      const snap = await getDocs(collection(this.db, colName));
-      if (snap.empty) {
-        const defaults = localGetter();
-        await Promise.all(
-          defaults.map((item, idx) => {
-            const docId = String(item.id || `${colName}-${idx}`);
-            return setDoc(doc(this.db, colName, docId), { ...item, _order: idx });
-          })
-        );
-      }
-      this._seededCols[colName] = true;
-    } catch (err) {
-      console.warn(`Seed check fallback for ${colName}:`, err);
-    }
-  }
-
-  // Shows a visible warning when a change could not be saved to the shared database
   _reportSyncError(label, err) {
     console.warn(`[CODX sync] ${label} failed:`, err);
     if (String(label).startsWith('Submit')) return;
     const denied = err && (err.code === 'permission-denied' || err.code === 'unauthenticated');
     const message = denied
-      ? 'Saved on this device only. Sign out, then sign in again as admin to sync to the database.'
-      : 'Saved on this device only. Could not reach the database, please try again.';
+      ? 'Action requires active admin sign-in. Please log out and sign back in.'
+      : 'Could not reach the database. Please check your connection and try again.';
     try {
       window.dispatchEvent(new CustomEvent('codx:sync-error', { detail: { message } }));
-    } catch {
-      // ignore
+    } catch { }
+  }
+
+  // Bumps version stamps in site_config/public_manifest so returning devices refresh changed collections automatically
+  async _bumpManifest(patchFields) {
+    if (!this.isFirebaseReady || !this.db || !this.auth?.currentUser) return;
+    try {
+      const ref = doc(this.db, 'site_config', 'public_manifest');
+      let existing = {};
+      try {
+        const snap = await getDoc(ref);
+        if (snap.exists()) existing = snap.data() || {};
+      } catch { }
+
+      const next = {
+        framesVersion: existing.framesVersion || 1,
+        articlesVersion: existing.articlesVersion || 1,
+        officersVersion: existing.officersVersion || 1,
+        committeesVersion: existing.committeesVersion || 1,
+        activeEvent: existing.activeEvent || DEFAULT_ACTIVE_EVENT,
+        ...patchFields,
+        updatedAt: serverTimestamp()
+      };
+      await setDoc(ref, next, { merge: true });
+    } catch (err) {
+      console.warn('[CODX manifest] Could not update public_manifest:', err);
     }
   }
 
-  // Pushes this browser's current data to the database when the database is still empty
-  async syncLocalToCloud() {
-    if (!this.isFirebaseReady || !this.db || !this.auth || !this.auth.currentUser) return;
-    await this._ensureSeeded('codx_articles', () => this.getLocalArticles());
-    await this._ensureSeeded('codx_officers', () => this.getLocalTeam());
-    await this._ensureSeeded('frames', () => this.getLocalFrames());
-    await this._ensureSeeded('codx_committees', () => this.getLocalTracks());
-  }
-
-  _subscribeCollection(listenerKey, colName, storageKey, localGetter, callback, allowEmptyCloud = false) {
+  // Admin-only real-time listener (public pages use one-time version-gated reads via subscribePublicCollection)
+  _subscribeAdminCollection(listenerKey, colName, storageKey, callback) {
     this.listeners[listenerKey].push(callback);
-    callback(localGetter());
-
     let firestoreUnsub = null;
+
     const detach = () => {
       if (typeof firestoreUnsub === 'function') firestoreUnsub();
       firestoreUnsub = null;
     };
+
     const attach = () => {
-      if (!this.isFirebaseReady || !this.db) return;
+      if (!this.isFirebaseReady || !this.db || !this.auth?.currentUser) {
+        callback([]);
+        return;
+      }
       try {
         const colRef = collection(this.db, colName);
         firestoreUnsub = onSnapshot(
           colRef,
           (snap) => {
-            if (!snap.empty || allowEmptyCloud) {
-              if (snap.empty && !this._seededCols[colName]) {
-                callback(localGetter());
-                return;
-              }
-              const items = this._sortDocs(
-                snap.docs.map((d) => ({
-                  ...d.data(),
-                  id: d.id,
-                  createdAt:
-                    d.data().createdAt && typeof d.data().createdAt.toDate === 'function'
-                      ? d.data().createdAt.toDate().toISOString()
-                      : d.data().createdAt
-                }))
-              );
-              this._safeSetLocal(storageKey, items);
-              callback(items);
-            } else {
-              callback(localGetter());
-            }
+            const items = this._sortDocs(
+              snap.docs.map((d) => ({
+                ...d.data(),
+                id: d.id,
+                createdAt: normalizeTimestamp(d.data()?.createdAt)
+              }))
+            );
+            this._safeSetLocalAdminList(storageKey, items);
+            callback(items);
           },
-          () => callback(localGetter())
+          (err) => {
+            console.warn(`${colName} admin snapshot error:`, err);
+            callback(this._safeGetLocalAdminList(storageKey));
+          }
         );
       } catch (e) {
-        console.warn(`${colName} snapshot fallback:`, e);
+        console.warn(`${colName} snapshot attach fallback:`, e);
+        callback([]);
       }
     };
 
-    // Re-attach the live listener whenever the sign-in state changes (admin-only collections need it)
     let authUnsub = null;
     if (this.auth) {
       authUnsub = onAuthStateChanged(this.auth, () => {
@@ -1014,46 +774,31 @@ class FirebaseDataService {
         attach();
       });
     } else {
-      attach();
+      callback([]);
     }
-
-    const handleStorage = (e) => {
-      if (e.key === storageKey) {
-        callback(localGetter());
-      }
-    };
-    window.addEventListener('storage', handleStorage);
 
     return () => {
       detach();
       if (typeof authUnsub === 'function') authUnsub();
       this.listeners[listenerKey] = this.listeners[listenerKey].filter((cb) => cb !== callback);
-      window.removeEventListener('storage', handleStorage);
     };
   }
 
-  // frames
+  // --- ADMIN CRUD: FRAMES ---
   subscribeFrames(callback) {
-    return this._subscribeCollection(
-      'frames',
-      'frames',
-      STORAGE_KEYS.FRAMES,
-      () => this.getLocalFrames(),
-      callback
-    );
+    return this._subscribeAdminCollection('frames', 'frames', STORAGE_KEYS.FRAMES, callback);
   }
 
   getLocalFrames() {
-    return this._safeGetLocal(STORAGE_KEYS.FRAMES, INITIAL_FRAMES);
+    return this._safeGetLocalAdminList(STORAGE_KEYS.FRAMES);
   }
 
   async addFrame(frameData) {
-    const current = this.getLocalFrames();
     let overlayUrl = frameData.overlayUrl || '';
     if (overlayUrl && overlayUrl.startsWith('data:image/')) {
       overlayUrl = await this.optimizeImageDataUrl(overlayUrl, {
-        maxDim: 900,
-        maxChars: 680000,
+        maxDim: 600,
+        maxChars: 210000,
         keepAlpha: true
       });
     }
@@ -1068,59 +813,55 @@ class FirebaseDataService {
 
     if (this.isFirebaseReady && this.db) {
       try {
-        await this._ensureSeeded('frames', () => current);
         await setDoc(doc(this.db, 'frames', newFrame.id), newFrame);
+        await this._bumpManifest({ framesVersion: Date.now() });
       } catch (err) {
         this._reportSyncError('Add frame', err);
+        throw err;
       }
     }
 
+    const current = this.getLocalFrames();
     const updated = [newFrame, ...current];
-    this._safeSetLocal(STORAGE_KEYS.FRAMES, updated);
+    this._safeSetLocalAdminList(STORAGE_KEYS.FRAMES, updated);
     this.listeners.frames.forEach((cb) => cb(updated));
     return newFrame;
   }
 
   async deleteFrame(id) {
-    const current = this.getLocalFrames();
     if (this.isFirebaseReady && this.db) {
       try {
-        await this._ensureSeeded('frames', () => current);
         await deleteDoc(doc(this.db, 'frames', id));
+        await this._bumpManifest({ framesVersion: Date.now() });
       } catch (err) {
         this._reportSyncError('Delete frame', err);
+        throw err;
       }
     }
 
+    const current = this.getLocalFrames();
     const updated = current.filter((f) => f.id !== id);
-    this._safeSetLocal(STORAGE_KEYS.FRAMES, updated);
+    this._safeSetLocalAdminList(STORAGE_KEYS.FRAMES, updated);
     this.listeners.frames.forEach((cb) => cb(updated));
     return true;
   }
 
-  // articles, events & @FEUD.CODX Facebook dispatches
+  // --- ADMIN CRUD: ARTICLES & EVENTS ---
   subscribeArticles(callback) {
-    return this._subscribeCollection(
-      'articles',
-      'codx_articles',
-      STORAGE_KEYS.ARTICLES,
-      () => this.getLocalArticles(),
-      callback
-    );
+    return this._subscribeAdminCollection('articles', 'codx_articles', STORAGE_KEYS.ARTICLES, callback);
   }
 
   getLocalArticles() {
-    return this._safeGetLocal(STORAGE_KEYS.ARTICLES, INITIAL_ARTICLES);
+    return this._safeGetLocalAdminList(STORAGE_KEYS.ARTICLES);
   }
 
-  async addArticle(data) {
-    const current = this.getLocalArticles();
+  async addArticle(data, { skipBump = false } = {}) {
     const nowTs = Date.now();
     let imageUrl = data.imageUrl || '';
     if (imageUrl && imageUrl.startsWith('data:image/')) {
       imageUrl = await this.optimizeImageDataUrl(imageUrl, {
-        maxDim: 1100,
-        maxChars: 680000,
+        maxDim: 900,
+        maxChars: 340000,
         keepAlpha: false
       });
     }
@@ -1135,29 +876,31 @@ class FirebaseDataService {
       id: data.id || 'art-' + nowTs + '-' + Math.floor(Math.random() * 1000),
       _order: typeof data._order === 'number' ? data._order : -nowTs
     });
+
     if (this.isFirebaseReady && this.db) {
       try {
-        await this._ensureSeeded('codx_articles', () => current);
         await setDoc(doc(this.db, 'codx_articles', newArt.id), {
           ...newArt,
           createdAt: serverTimestamp()
         });
+        if (!skipBump) await this._bumpManifest({ articlesVersion: Date.now() });
       } catch (err) {
         this._reportSyncError('Add article', err);
+        throw err;
       }
     }
+
+    const current = this.getLocalArticles();
     const updated = [newArt, ...current];
-    this._safeSetLocal(STORAGE_KEYS.ARTICLES, updated);
+    this._safeSetLocalAdminList(STORAGE_KEYS.ARTICLES, updated);
     this.listeners.articles.forEach((cb) => cb(updated));
     return newArt;
   }
 
-  // Parse raw pasted Facebook post caption(s) (blocks separated by `---` or JSON array) into structured articles
   parseFacebookPostsText(rawInput, defaultFbUrl = 'https://www.facebook.com/FEUD.CODX') {
     const trimmed = String(rawInput || '').trim();
     if (!trimmed) return [];
 
-    // Support direct JSON array of post objects
     if (trimmed.startsWith('[')) {
       try {
         const arr = JSON.parse(trimmed);
@@ -1191,7 +934,6 @@ class FirebaseDataService {
       }
     }
 
-    // Plain-text parser: split multiple posts separated by a line containing `---` or `===`
     const blocks = trimmed
       .split(/\n\s*(?:---+|=+)\s*\n/g)
       .map((b) => b.trim())
@@ -1201,7 +943,6 @@ class FirebaseDataService {
       const lines = block.split('\n').map((l) => l.trim());
       const nonEmpty = lines.filter(Boolean);
 
-      // Extract optional metadata headers if present (Date:, URL:, Image:, Category:, Title:)
       let explicitTitle = '';
       let explicitDate = '';
       let explicitUrl = '';
@@ -1236,11 +977,9 @@ class FirebaseDataService {
         explicitTitle ||
         (cleanFirstLine.length > 92 ? cleanFirstLine.slice(0, 89) + '...' : cleanFirstLine);
 
-      // Detect Facebook URL anywhere in post text if not explicitly set
       const inlineFbMatch = fullText.match(/https?:\/\/(?:www\.|m\.)?facebook\.com\/\S+/i);
       const fbUrl = explicitUrl || (inlineFbMatch ? inlineFbMatch[0] : defaultFbUrl);
 
-      // Detect category from keywords
       const lower = fullText.toLowerCase();
       let category = explicitCategory || 'Facebook Post';
       if (!explicitCategory) {
@@ -1250,12 +989,10 @@ class FirebaseDataService {
         else if (lower.includes('recruit') || lower.includes('application') || lower.includes('join')) category = 'Announcement';
       }
 
-      // Extract hashtags into tags
       const hashtags = (fullText.match(/#[A-Za-z0-9_]+/g) || []).map((t) => t.slice(1));
       const uniqueTags = Array.from(new Set(hashtags)).slice(0, 6);
       if (uniqueTags.length === 0) uniqueTags.push('CODX', 'FEUDiliman');
 
-      // Build clean excerpt without trailing hashtag wall
       const summarySource = bodyLines
         .filter((l) => l && !/^#[A-Za-z0-9_\s#]+$/.test(l))
         .slice(explicitTitle ? 0 : 1)
@@ -1286,22 +1023,24 @@ class FirebaseDataService {
     });
   }
 
-  // Insert multiple articles / Facebook posts into Firestore one by one in chronological order
   async importArticlesBatch(postsArray) {
     if (!Array.isArray(postsArray) || postsArray.length === 0) return [];
     const inserted = [];
-    // Insert from oldest to newest so newest ends up on top (_order: -Date.now())
     const orderedInput = postsArray.slice().reverse();
     let tick = Date.now();
     for (const post of orderedInput) {
       tick += 1;
-      const saved = await this.addArticle({
-        ...post,
-        id: post.id || `codx-fb-${tick}`,
-        _order: -tick
-      });
+      const saved = await this.addArticle(
+        {
+          ...post,
+          id: post.id || `codx-fb-${tick}`,
+          _order: -tick
+        },
+        { skipBump: true }
+      );
       inserted.push(saved);
     }
+    await this._bumpManifest({ articlesVersion: Date.now() });
     return inserted;
   }
 
@@ -1310,55 +1049,51 @@ class FirebaseDataService {
     const patch = { ...data };
     if (patch.imageUrl && String(patch.imageUrl).startsWith('data:image/')) {
       patch.imageUrl = await this.optimizeImageDataUrl(patch.imageUrl, {
-        maxDim: 1100,
-        maxChars: 680000,
+        maxDim: 900,
+        maxChars: 340000,
         keepAlpha: false
       });
     }
     const updated = current.map((a) => (a.id === id ? this._cleanDoc({ ...a, ...patch }) : a));
     if (this.isFirebaseReady && this.db) {
       try {
-        await this._ensureSeeded('codx_articles', () => current);
         const target = updated.find((a) => a.id === id) || this._cleanDoc(patch);
         await setDoc(doc(this.db, 'codx_articles', id), target, { merge: true });
+        await this._bumpManifest({ articlesVersion: Date.now() });
       } catch (err) {
         this._reportSyncError('Update article', err);
+        throw err;
       }
     }
-    this._safeSetLocal(STORAGE_KEYS.ARTICLES, updated);
+    this._safeSetLocalAdminList(STORAGE_KEYS.ARTICLES, updated);
     this.listeners.articles.forEach((cb) => cb(updated));
     return true;
   }
 
   async deleteArticle(id) {
-    const current = this.getLocalArticles();
     if (this.isFirebaseReady && this.db) {
       try {
-        await this._ensureSeeded('codx_articles', () => current);
         await deleteDoc(doc(this.db, 'codx_articles', id));
+        await this._bumpManifest({ articlesVersion: Date.now() });
       } catch (err) {
         this._reportSyncError('Delete article', err);
+        throw err;
       }
     }
+    const current = this.getLocalArticles();
     const updated = current.filter((a) => a.id !== id);
-    this._safeSetLocal(STORAGE_KEYS.ARTICLES, updated);
+    this._safeSetLocalAdminList(STORAGE_KEYS.ARTICLES, updated);
     this.listeners.articles.forEach((cb) => cb(updated));
     return true;
   }
 
-  // team / officers
+  // --- ADMIN CRUD: TEAM / MEMBERS ---
   subscribeTeam(callback) {
-    return this._subscribeCollection(
-      'team',
-      'codx_officers',
-      STORAGE_KEYS.TEAM,
-      () => this.getLocalTeam(),
-      callback
-    );
+    return this._subscribeAdminCollection('team', 'codx_officers', STORAGE_KEYS.TEAM, callback);
   }
 
   getLocalTeam() {
-    return this._safeGetLocal(STORAGE_KEYS.TEAM, INITIAL_TEAM);
+    return this._safeGetLocalAdminList(STORAGE_KEYS.TEAM);
   }
 
   async addTeamMember(data) {
@@ -1366,8 +1101,8 @@ class FirebaseDataService {
     let avatar = data.avatar || null;
     if (avatar && String(avatar).startsWith('data:image/')) {
       avatar = await this.optimizeImageDataUrl(avatar, {
-        maxDim: 512,
-        maxChars: 450000,
+        maxDim: 480,
+        maxChars: 180000,
         keepAlpha: true
       });
     }
@@ -1379,14 +1114,15 @@ class FirebaseDataService {
     });
     if (this.isFirebaseReady && this.db) {
       try {
-        await this._ensureSeeded('codx_officers', () => current);
         await setDoc(doc(this.db, 'codx_officers', newMember.id), newMember);
+        await this._bumpManifest({ officersVersion: Date.now() });
       } catch (err) {
-        this._reportSyncError('Add team member', err);
+        this._reportSyncError('Add member', err);
+        throw err;
       }
     }
     const updated = [...current, newMember];
-    this._safeSetLocal(STORAGE_KEYS.TEAM, updated);
+    this._safeSetLocalAdminList(STORAGE_KEYS.TEAM, updated);
     this.listeners.team.forEach((cb) => cb(updated));
     return newMember;
   }
@@ -1396,55 +1132,51 @@ class FirebaseDataService {
     const patch = { ...data };
     if (patch.avatar && String(patch.avatar).startsWith('data:image/')) {
       patch.avatar = await this.optimizeImageDataUrl(patch.avatar, {
-        maxDim: 512,
-        maxChars: 450000,
+        maxDim: 480,
+        maxChars: 180000,
         keepAlpha: true
       });
     }
     const updated = current.map((m) => (m.id === id ? this._cleanDoc({ ...m, ...patch }) : m));
     if (this.isFirebaseReady && this.db) {
       try {
-        await this._ensureSeeded('codx_officers', () => current);
         const target = updated.find((m) => m.id === id) || this._cleanDoc(patch);
         await setDoc(doc(this.db, 'codx_officers', id), target, { merge: true });
+        await this._bumpManifest({ officersVersion: Date.now() });
       } catch (err) {
-        this._reportSyncError('Update team member', err);
+        this._reportSyncError('Update member', err);
+        throw err;
       }
     }
-    this._safeSetLocal(STORAGE_KEYS.TEAM, updated);
+    this._safeSetLocalAdminList(STORAGE_KEYS.TEAM, updated);
     this.listeners.team.forEach((cb) => cb(updated));
     return true;
   }
 
   async deleteTeamMember(id) {
-    const current = this.getLocalTeam();
     if (this.isFirebaseReady && this.db) {
       try {
-        await this._ensureSeeded('codx_officers', () => current);
         await deleteDoc(doc(this.db, 'codx_officers', id));
+        await this._bumpManifest({ officersVersion: Date.now() });
       } catch (err) {
-        this._reportSyncError('Delete team member', err);
+        this._reportSyncError('Delete member', err);
+        throw err;
       }
     }
+    const current = this.getLocalTeam();
     const updated = current.filter((m) => m.id !== id);
-    this._safeSetLocal(STORAGE_KEYS.TEAM, updated);
+    this._safeSetLocalAdminList(STORAGE_KEYS.TEAM, updated);
     this.listeners.team.forEach((cb) => cb(updated));
     return true;
   }
 
-  // student tracks / official committees
+  // --- ADMIN CRUD: COMMITTEES & TRACKS ---
   subscribeTracks(callback) {
-    return this._subscribeCollection(
-      'tracks',
-      'codx_committees',
-      STORAGE_KEYS.TRACKS,
-      () => this.getLocalTracks(),
-      callback
-    );
+    return this._subscribeAdminCollection('tracks', 'codx_committees', STORAGE_KEYS.TRACKS, callback);
   }
 
   getLocalTracks() {
-    return this._safeGetLocal(STORAGE_KEYS.TRACKS, INITIAL_TRACKS);
+    return this._safeGetLocalAdminList(STORAGE_KEYS.TRACKS);
   }
 
   async addTrack(trackData) {
@@ -1456,14 +1188,15 @@ class FirebaseDataService {
     });
     if (this.isFirebaseReady && this.db) {
       try {
-        await this._ensureSeeded('codx_committees', () => current);
         await setDoc(doc(this.db, 'codx_committees', newTrack.id), newTrack);
+        await this._bumpManifest({ committeesVersion: Date.now() });
       } catch (err) {
-        this._reportSyncError('Add track', err);
+        this._reportSyncError('Add committee track', err);
+        throw err;
       }
     }
     const updated = [...current, newTrack];
-    this._safeSetLocal(STORAGE_KEYS.TRACKS, updated);
+    this._safeSetLocalAdminList(STORAGE_KEYS.TRACKS, updated);
     this.listeners.tracks.forEach((cb) => cb(updated));
     return newTrack;
   }
@@ -1473,75 +1206,80 @@ class FirebaseDataService {
     const updated = current.map((t) => (t.id === id ? this._cleanDoc({ ...t, ...data }) : t));
     if (this.isFirebaseReady && this.db) {
       try {
-        await this._ensureSeeded('codx_committees', () => current);
         const target = updated.find((t) => t.id === id) || this._cleanDoc(data);
         await setDoc(doc(this.db, 'codx_committees', id), target, { merge: true });
+        await this._bumpManifest({ committeesVersion: Date.now() });
       } catch (err) {
-        this._reportSyncError('Update track', err);
+        this._reportSyncError('Update committee track', err);
+        throw err;
       }
     }
-    this._safeSetLocal(STORAGE_KEYS.TRACKS, updated);
+    this._safeSetLocalAdminList(STORAGE_KEYS.TRACKS, updated);
     this.listeners.tracks.forEach((cb) => cb(updated));
     return true;
   }
 
   async deleteTrack(id) {
-    const current = this.getLocalTracks();
     if (this.isFirebaseReady && this.db) {
       try {
-        await this._ensureSeeded('codx_committees', () => current);
         await deleteDoc(doc(this.db, 'codx_committees', id));
+        await this._bumpManifest({ committeesVersion: Date.now() });
       } catch (err) {
-        this._reportSyncError('Delete track', err);
+        this._reportSyncError('Delete committee track', err);
+        throw err;
       }
     }
+    const current = this.getLocalTracks();
     const updated = current.filter((t) => t.id !== id);
-    this._safeSetLocal(STORAGE_KEYS.TRACKS, updated);
+    this._safeSetLocalAdminList(STORAGE_KEYS.TRACKS, updated);
     this.listeners.tracks.forEach((cb) => cb(updated));
     return true;
   }
 
-  // membership applications
+  // --- MEMBERSHIP APPLICATIONS ---
   subscribeApplications(callback) {
-    this._seededCols.applications = true;
-    return this._subscribeCollection(
-      'applications',
-      'applications',
-      STORAGE_KEYS.APPLICATIONS,
-      () => this.getLocalApplications(),
-      callback,
-      true
-    );
+    return this._subscribeAdminCollection('applications', 'applications', STORAGE_KEYS.APPLICATIONS, callback);
   }
 
   getLocalApplications() {
-    return this._safeGetLocal(STORAGE_KEYS.APPLICATIONS, INITIAL_APPLICATIONS);
+    return this._safeGetLocalAdminList(STORAGE_KEYS.APPLICATIONS);
   }
 
   async submitApplication(appData) {
+    const cleanFullName = String(appData?.fullName || '').trim().slice(0, 120);
+    const cleanEmail = String(appData?.email || '').trim().slice(0, 150);
+    if (!cleanFullName || !cleanEmail) {
+      throw new Error('Full name and email address are required.');
+    }
+    if (typeof navigator !== 'undefined' && !navigator.onLine) {
+      throw new Error('You appear to be offline. Reconnect to Wi-Fi or data and click Retry.');
+    }
+    if (!this.isFirebaseReady || !this.db) {
+      throw new Error('Cannot reach the CODX server right now. Please try again in a moment.');
+    }
+
     const newApp = this._cleanDoc({
       ...appData,
-      id: 'app-' + Date.now(),
-      status: appData.status || 'pending',
-      createdAt: appData.createdAt || new Date().toISOString(),
+      fullName: cleanFullName,
+      email: cleanEmail,
+      nickname: String(appData?.nickname || '').trim().slice(0, 60),
+      discord: String(appData?.discord || '').trim().slice(0, 60),
+      interest: String(appData?.interest || '').trim().slice(0, 1000),
+      id: 'app-' + Date.now() + '-' + Math.floor(Math.random() * 1000),
+      status: 'pending',
+      createdAt: new Date().toISOString(),
       _order: -Date.now()
     });
 
-    if (this.isFirebaseReady && this.db) {
-      try {
-        await setDoc(doc(this.db, 'applications', newApp.id), {
-          ...newApp,
-          createdAt: serverTimestamp()
-        });
-      } catch (err) {
-        this._reportSyncError('Submit application', err);
-      }
-    }
+    await withTimeout(
+      setDoc(doc(this.db, 'applications', newApp.id), {
+        ...newApp,
+        createdAt: serverTimestamp()
+      }),
+      NETWORK_TIMEOUT_MS,
+      'Application submission'
+    );
 
-    const current = this.getLocalApplications();
-    const updated = [newApp, ...current];
-    this._safeSetLocal(STORAGE_KEYS.APPLICATIONS, updated);
-    this.listeners.applications.forEach((cb) => cb(updated));
     return newApp;
   }
 
@@ -1551,11 +1289,12 @@ class FirebaseDataService {
         await setDoc(doc(this.db, 'applications', id), { status }, { merge: true });
       } catch (err) {
         this._reportSyncError('Update application status', err);
+        throw err;
       }
     }
     const current = this.getLocalApplications();
     const updated = current.map((a) => (a.id === id ? { ...a, status } : a));
-    this._safeSetLocal(STORAGE_KEYS.APPLICATIONS, updated);
+    this._safeSetLocalAdminList(STORAGE_KEYS.APPLICATIONS, updated);
     this.listeners.applications.forEach((cb) => cb(updated));
     return true;
   }
@@ -1566,16 +1305,468 @@ class FirebaseDataService {
         await deleteDoc(doc(this.db, 'applications', id));
       } catch (err) {
         this._reportSyncError('Delete application', err);
+        throw err;
       }
     }
     const current = this.getLocalApplications();
     const updated = current.filter((a) => a.id !== id);
-    this._safeSetLocal(STORAGE_KEYS.APPLICATIONS, updated);
+    this._safeSetLocalAdminList(STORAGE_KEYS.APPLICATIONS, updated);
     this.listeners.applications.forEach((cb) => cb(updated));
     return true;
   }
 
-  // admin auth
+  // --- ADMIN ACTIVE EVENT BANNER & PUBLIC MANIFEST SYNC ---
+  getLocalActiveEvent() {
+    const cached = this._readVersionedCache(STORAGE_KEYS.ACTIVE_EVENT);
+    return cached?.activeEvent ? { ...DEFAULT_ACTIVE_EVENT, ...cached.activeEvent } : DEFAULT_ACTIVE_EVENT;
+  }
+
+  subscribeActiveEvent(callback) {
+    this.listeners.activeEvent.push(callback);
+    callback(this.getLocalActiveEvent());
+
+    let firestoreUnsub = null;
+    const detach = () => {
+      if (typeof firestoreUnsub === 'function') firestoreUnsub();
+      firestoreUnsub = null;
+    };
+
+    const attach = () => {
+      if (!this.isFirebaseReady || !this.db || !this.auth?.currentUser) return;
+      try {
+        const ref = doc(this.db, 'site_config', 'active_event');
+        firestoreUnsub = onSnapshot(
+          ref,
+          (snap) => {
+            if (snap.exists()) {
+              const data = snap.data() || {};
+              const next = {
+                ...DEFAULT_ACTIVE_EVENT,
+                ...data,
+                updatedAt: normalizeTimestamp(data.updatedAt)
+              };
+              this._writeVersionedCache(STORAGE_KEYS.ACTIVE_EVENT, { activeEvent: next });
+              callback(next);
+            }
+          },
+          () => callback(this.getLocalActiveEvent())
+        );
+      } catch (err) {
+        console.warn('Admin active event snapshot fallback:', err);
+      }
+    };
+
+    let authUnsub = null;
+    if (this.auth) {
+      authUnsub = onAuthStateChanged(this.auth, () => {
+        detach();
+        attach();
+      });
+    }
+
+    return () => {
+      detach();
+      if (typeof authUnsub === 'function') authUnsub();
+      this.listeners.activeEvent = this.listeners.activeEvent.filter((cb) => cb !== callback);
+    };
+  }
+
+  async saveActiveEvent(eventData) {
+    const cleanId = String(eventData.id || DEFAULT_ACTIVE_EVENT.id)
+      .trim()
+      .replace(/[^A-Za-z0-9_-]/g, '-')
+      .replace(/^-+|-+$/g, '') || DEFAULT_ACTIVE_EVENT.id;
+
+    const next = this._cleanDoc({
+      ...this.getLocalActiveEvent(),
+      ...eventData,
+      id: cleanId,
+      active: Boolean(eventData.active)
+    });
+
+    if (this.isFirebaseReady && this.db) {
+      try {
+        await setDoc(
+          doc(this.db, 'site_config', 'active_event'),
+          { ...next, updatedAt: serverTimestamp() },
+          { merge: true }
+        );
+        await this._bumpManifest({ activeEvent: next });
+      } catch (err) {
+        this._reportSyncError('Save active event', err);
+        throw err;
+      }
+    }
+
+    this._writeVersionedCache(STORAGE_KEYS.ACTIVE_EVENT, { activeEvent: next });
+    this.listeners.activeEvent.forEach((cb) => cb(next));
+    return next;
+  }
+
+  // --- OFFLINE WRITE-AHEAD LOG (WAL) & EVENT CHECK-IN ---
+  _readAllWal() {
+    try {
+      const raw = localStorage.getItem(STORAGE_KEYS.CHECKIN_WAL);
+      if (!raw) return [];
+      const parsed = JSON.parse(raw);
+      return Array.isArray(parsed) ? parsed : [];
+    } catch {
+      return [];
+    }
+  }
+
+  _writeAllWal(list) {
+    try {
+      localStorage.setItem(STORAGE_KEYS.CHECKIN_WAL, JSON.stringify((list || []).slice(0, 2500)));
+    } catch (err) {
+      console.warn('WAL save warning:', err);
+    }
+  }
+
+  getCheckInWal(eventId = '') {
+    const safeEventId = eventId
+      ? String(eventId).trim().replace(/[^A-Za-z0-9_-]/g, '-')
+      : '';
+    const all = this._readAllWal();
+    return safeEventId ? all.filter((item) => item.eventId === safeEventId) : all;
+  }
+
+  _upsertWalEntry(entry) {
+    const all = this._readAllWal();
+    const idx = all.findIndex((x) => x.eventId === entry.eventId && x.docId === entry.docId);
+    if (idx >= 0) {
+      all[idx] = {
+        ...all[idx],
+        ...entry,
+        checkedInAt: all[idx].checkedInAt || entry.checkedInAt
+      };
+    } else {
+      all.unshift(entry);
+    }
+    this._writeAllWal(all);
+    return idx >= 0 ? all[idx] : entry;
+  }
+
+  getSheetsMirrorConfig() {
+    const envUrl = (typeof import.meta !== 'undefined' && import.meta.env && import.meta.env.VITE_SHEETS_WEBHOOK_URL) || '';
+    const envSecret = (typeof import.meta !== 'undefined' && import.meta.env && import.meta.env.VITE_SHEETS_SECRET) || '';
+    try {
+      const raw = localStorage.getItem(STORAGE_KEYS.SHEETS_CFG);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        return {
+          webhookUrl: parsed.webhookUrl || envUrl,
+          secret: parsed.secret || envSecret
+        };
+      }
+    } catch { }
+    return { webhookUrl: envUrl, secret: envSecret };
+  }
+
+  async saveSheetsMirrorConfig(cfg) {
+    const clean = {
+      webhookUrl: String(cfg?.webhookUrl || '').trim(),
+      secret: String(cfg?.secret || '').trim()
+    };
+    try {
+      localStorage.setItem(STORAGE_KEYS.SHEETS_CFG, JSON.stringify(clean));
+    } catch { }
+    if (this.isFirebaseReady && this.db && this.auth?.currentUser) {
+      try {
+        await setDoc(
+          doc(this.db, 'site_config', 'admin_settings'),
+          { sheetsWebhookUrl: clean.webhookUrl, sheetsSecret: clean.secret, updatedAt: serverTimestamp() },
+          { merge: true }
+        );
+      } catch (err) {
+        this._reportSyncError('Save Google Sheets mirror settings', err);
+      }
+    }
+    return clean;
+  }
+
+  async fetchSheetsMirrorConfig() {
+    const localCfg = this.getSheetsMirrorConfig();
+    if (!this.isFirebaseReady || !this.db || !this.auth?.currentUser) return localCfg;
+    try {
+      const snap = await getDoc(doc(this.db, 'site_config', 'admin_settings'));
+      if (snap.exists()) {
+        const d = snap.data() || {};
+        const merged = {
+          webhookUrl: d.sheetsWebhookUrl || localCfg.webhookUrl || '',
+          secret: d.sheetsSecret || localCfg.secret || ''
+        };
+        try {
+          localStorage.setItem(STORAGE_KEYS.SHEETS_CFG, JSON.stringify(merged));
+        } catch { }
+        return merged;
+      }
+    } catch { }
+    return localCfg;
+  }
+
+  async fetchValidCodesCache() {
+    if (!this.isFirebaseReady || !this.db || !this.auth?.currentUser) return null;
+    try {
+      const snap = await getDoc(doc(this.db, 'metadata', 'valid_codes'));
+      return snap.exists() ? snap.data() : null;
+    } catch {
+      return null;
+    }
+  }
+
+  async postToSheetsWebhook(payload) {
+    const { webhookUrl, secret } = this.getSheetsMirrorConfig();
+    if (!webhookUrl) return { skipped: true };
+    try {
+      await fetch(webhookUrl, {
+        method: 'POST',
+        mode: 'no-cors',
+        headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+        body: JSON.stringify({
+          ...payload,
+          secret: secret || ''
+        })
+      });
+      return { sent: true };
+    } catch (err) {
+      console.warn('Sheets mirror POST failed:', err);
+      return { sent: false, error: err };
+    }
+  }
+
+  async pushAllCheckInsToSheet(rows, eventId = '') {
+    const { webhookUrl, secret } = this.getSheetsMirrorConfig();
+    if (!webhookUrl) {
+      throw new Error('Configure a Google Apps Script Web App URL first.');
+    }
+    if (!Array.isArray(rows) || rows.length === 0) {
+      return { sent: true, count: 0 };
+    }
+    await fetch(webhookUrl, {
+      method: 'POST',
+      mode: 'no-cors',
+      headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+      body: JSON.stringify({
+        mode: 'batch',
+        eventId,
+        secret: secret || '',
+        rows: rows.map((r) => ({
+          timestamp: r.checkedInAt || r.scannedAt || r.clientCheckedInAt || new Date().toISOString(),
+          studentId: r.studentId,
+          fullName: r.name,
+          course: r.course,
+          section: r.section,
+          role: r.role || 'Attendee / Non-Member',
+          scannedBy: r.scannedBy || 'CODXADMIN',
+          eventId: r.eventId || eventId
+        }))
+      })
+    });
+    return { sent: true, count: rows.length };
+  }
+
+  async recordEventCheckIn(eventId, attendee, scannedBy = 'CODXADMIN') {
+    if (!this.isFirebaseReady || !this.db) {
+      throw new Error('Database not connected.');
+    }
+    const safeEventId = String(eventId || DEFAULT_ACTIVE_EVENT.id)
+      .trim()
+      .replace(/[^A-Za-z0-9_-]/g, '-') || DEFAULT_ACTIVE_EVENT.id;
+
+    const docRef = doc(this.db, 'events', safeEventId, 'checkins', attendee.docId);
+    const localWalExisting = this._readAllWal().find(
+      (x) => x.eventId === safeEventId && x.docId === attendee.docId
+    );
+
+    try {
+      const existingSnap = await getDoc(docRef);
+      if (existingSnap.exists()) {
+        const prev = existingSnap.data() || {};
+        const origTs =
+          normalizeTimestamp(prev.checkedInAt) ||
+          prev.clientCheckedInAt ||
+          prev.scannedAt ||
+          '';
+        const mergedAttendee = {
+          ...prev,
+          id: existingSnap.id,
+          checkedInAt: origTs
+        };
+        this._upsertWalEntry({
+          eventId: safeEventId,
+          docId: attendee.docId,
+          studentId: mergedAttendee.studentId || attendee.studentId,
+          name: mergedAttendee.name || attendee.name,
+          course: mergedAttendee.course || attendee.course,
+          section: mergedAttendee.section || attendee.section,
+          role: mergedAttendee.role || attendee.role,
+          checkedInAt: origTs || new Date().toISOString(),
+          synced: true
+        });
+        return {
+          status: 'already_checked_in',
+          attendee: mergedAttendee
+        };
+      }
+    } catch {
+      if (localWalExisting) {
+        return {
+          status: 'already_checked_in',
+          attendee: localWalExisting
+        };
+      }
+    }
+
+    if (localWalExisting) {
+      return {
+        status: 'already_checked_in',
+        attendee: localWalExisting
+      };
+    }
+
+    const nowIso = new Date().toISOString();
+    const record = this._cleanDoc({
+      studentId: attendee.studentId,
+      name: attendee.name,
+      course: attendee.course,
+      section: attendee.section,
+      role: attendee.role || 'Attendee / Non-Member',
+      eventId: safeEventId,
+      rawQr: attendee.raw || '',
+      scannedBy: scannedBy || 'CODXADMIN',
+      clientCheckedInAt: nowIso
+    });
+
+    this._upsertWalEntry({
+      eventId: safeEventId,
+      docId: attendee.docId,
+      ...record,
+      checkedInAt: nowIso,
+      synced: false
+    });
+
+    const writePromise = setDoc(docRef, {
+      ...record,
+      checkedInAt: serverTimestamp(),
+      scannedAt: serverTimestamp()
+    });
+
+    if (typeof navigator !== 'undefined' && !navigator.onLine) {
+      writePromise
+        .then(() => {
+          this._upsertWalEntry({ eventId: safeEventId, docId: attendee.docId, synced: true });
+        })
+        .catch(() => { });
+      return {
+        status: 'queued_offline',
+        attendee: { ...record, id: attendee.docId, checkedInAt: nowIso }
+      };
+    }
+
+    await writePromise;
+    this._upsertWalEntry({
+      eventId: safeEventId,
+      docId: attendee.docId,
+      synced: true
+    });
+
+    this.postToSheetsWebhook({
+      timestamp: nowIso,
+      studentId: record.studentId,
+      fullName: record.name,
+      course: record.course,
+      section: record.section,
+      role: record.role,
+      scannedBy: record.scannedBy,
+      eventId: safeEventId
+    });
+
+    return {
+      status: 'checked_in',
+      attendee: { ...record, id: attendee.docId, checkedInAt: nowIso }
+    };
+  }
+
+  async flushPendingWal(eventId) {
+    if (!this.isFirebaseReady || !this.db) return 0;
+    const pending = this.getCheckInWal(eventId).filter((x) => !x.synced);
+    let syncedCount = 0;
+    for (const item of pending) {
+      try {
+        const docRef = doc(this.db, 'events', item.eventId, 'checkins', item.docId);
+        const existing = await getDoc(docRef);
+        if (!existing.exists()) {
+          await setDoc(docRef, {
+            studentId: item.studentId,
+            name: item.name,
+            course: item.course,
+            section: item.section,
+            role: item.role || 'Attendee / Non-Member',
+            eventId: item.eventId,
+            rawQr: item.rawQr || '',
+            scannedBy: item.scannedBy || 'CODXADMIN',
+            clientCheckedInAt: item.checkedInAt,
+            checkedInAt: serverTimestamp(),
+            scannedAt: serverTimestamp()
+          });
+        }
+        this._upsertWalEntry({ eventId: item.eventId, docId: item.docId, synced: true });
+        syncedCount += 1;
+      } catch { }
+    }
+    return syncedCount;
+  }
+
+  subscribeEventCheckIns(eventId, callback, onError, onMeta) {
+    if (!this.isFirebaseReady || !this.db || !this.auth?.currentUser || !eventId) {
+      callback([]);
+      return () => { };
+    }
+    const safeEventId = String(eventId).trim().replace(/[^A-Za-z0-9_-]/g, '-');
+    if (!safeEventId) {
+      callback([]);
+      return () => { };
+    }
+    const colRef = collection(this.db, 'events', safeEventId, 'checkins');
+    return onSnapshot(
+      colRef,
+      { includeMetadataChanges: true },
+      (snap) => {
+        if (onMeta) {
+          onMeta({
+            fromCache: snap.metadata.fromCache,
+            hasPendingWrites: snap.metadata.hasPendingWrites
+          });
+        }
+        const items = snap.docs
+          .map((d) => {
+            const data = d.data() || {};
+            const ts =
+              normalizeTimestamp(data.checkedInAt) ||
+              normalizeTimestamp(data.scannedAt) ||
+              data.clientCheckedInAt ||
+              data.clientScannedAt ||
+              '';
+            return {
+              ...data,
+              id: d.id,
+              checkedInAt: ts,
+              scannedAt: ts,
+              hasPendingWrites: d.metadata.hasPendingWrites
+            };
+          })
+          .sort((a, b) => String(b.checkedInAt || '').localeCompare(String(a.checkedInAt || '')));
+        callback(items);
+      },
+      (err) => {
+        console.warn('Attendance listener error:', err);
+        if (onError) onError(err);
+      }
+    );
+  }
+
+  // --- ADMIN AUTH ---
   async loginAdmin(username, password) {
     const cleanUser = (username || '').trim();
     const isAdminAlias = cleanUser.toUpperCase() === 'CODXADMIN';
@@ -1597,9 +1788,9 @@ class FirebaseDataService {
         uid: userCredential.user.uid,
         provider: 'firebase'
       };
-      sessionStorage.setItem(STORAGE_KEYS.ADMIN_SESSION, JSON.stringify(adminUser));
-      // Upload anything already saved on this browser so every device sees the same data
-      this.syncLocalToCloud().catch(() => {});
+      try {
+        sessionStorage.setItem(STORAGE_KEYS.ADMIN_SESSION, JSON.stringify(adminUser));
+      } catch { }
       return { success: true, user: adminUser };
     } catch (err) {
       if (err && err.code === 'auth/network-request-failed') {
@@ -1614,25 +1805,58 @@ class FirebaseDataService {
 
   logoutAdmin() {
     if (this.isFirebaseReady && this.auth) {
-      try { signOut(this.auth); } catch {}
+      try { signOut(this.auth); } catch { }
     }
-    sessionStorage.removeItem(STORAGE_KEYS.ADMIN_SESSION);
+    try {
+      sessionStorage.removeItem(STORAGE_KEYS.ADMIN_SESSION);
+    } catch { }
   }
 
   getAdminSession() {
+    if (!this.auth || !this.auth.currentUser) return null;
     try {
       const data = sessionStorage.getItem(STORAGE_KEYS.ADMIN_SESSION);
-      return data ? JSON.parse(data) : null;
-    } catch {
-      return null;
+      if (data) return JSON.parse(data);
+    } catch { }
+    return {
+      username: this.auth.currentUser.email === ADMIN_EMAIL ? 'CODXADMIN' : this.auth.currentUser.email,
+      email: this.auth.currentUser.email,
+      uid: this.auth.currentUser.uid,
+      provider: 'firebase'
+    };
+  }
+
+  subscribeAdminAuth(callback) {
+    if (!this.isFirebaseReady || !this.auth) {
+      callback(null);
+      return () => { };
     }
+    return onAuthStateChanged(this.auth, (user) => {
+      if (!user) {
+        try {
+          sessionStorage.removeItem(STORAGE_KEYS.ADMIN_SESSION);
+        } catch { }
+        callback(null);
+        return;
+      }
+      const adminUser = {
+        username: user.email === ADMIN_EMAIL ? 'CODXADMIN' : user.email,
+        email: user.email,
+        uid: user.uid,
+        provider: 'firebase'
+      };
+      try {
+        sessionStorage.setItem(STORAGE_KEYS.ADMIN_SESSION, JSON.stringify(adminUser));
+      } catch { }
+      callback(adminUser);
+    });
   }
 
   getFirebaseConfig() {
     try {
       const stored = localStorage.getItem(STORAGE_KEYS.CONFIG);
       if (stored) return JSON.parse(stored);
-    } catch {}
+    } catch { }
     return DEFAULT_FIREBASE_CONFIG;
   }
 
@@ -1640,39 +1864,53 @@ class FirebaseDataService {
     try {
       localStorage.setItem(STORAGE_KEYS.CONFIG, JSON.stringify(config));
       this.init();
-    } catch {}
+    } catch { }
   }
 
+  // Strictly manual /admin action: dynamically imports factory seeds so public bundles stay seed-free.
   async resetFactoryData() {
-    this._safeSetLocal(STORAGE_KEYS.ARTICLES, INITIAL_ARTICLES);
-    this._safeSetLocal(STORAGE_KEYS.TEAM, INITIAL_TEAM);
-    this._safeSetLocal(STORAGE_KEYS.FRAMES, INITIAL_FRAMES);
-    this._safeSetLocal(STORAGE_KEYS.TRACKS, INITIAL_TRACKS);
-    this._safeSetLocal(STORAGE_KEYS.APPLICATIONS, INITIAL_APPLICATIONS);
-
-    if (this.isFirebaseReady && this.db) {
-      const resetCol = async (colName, defaults) => {
-        try {
-          const snap = await getDocs(collection(this.db, colName));
-          await Promise.all(snap.docs.map((d) => deleteDoc(doc(this.db, colName, d.id))));
-          await Promise.all(
-            defaults.map((item, idx) =>
-              setDoc(doc(this.db, colName, String(item.id)), { ...item, _order: idx })
-            )
-          );
-        } catch (err) {
-          console.warn(`Factory reset Firestore fallback for ${colName}:`, err);
-        }
-      };
-
-      await Promise.all([
-        resetCol('codx_articles', INITIAL_ARTICLES),
-        resetCol('codx_officers', INITIAL_TEAM),
-        resetCol('frames', INITIAL_FRAMES),
-        resetCol('codx_committees', INITIAL_TRACKS),
-        resetCol('applications', INITIAL_APPLICATIONS)
-      ]);
+    if (!this.isFirebaseReady || !this.db || !this.auth?.currentUser) {
+      throw new Error('Admin authentication required to seed factory data.');
     }
+    const {
+      INITIAL_ARTICLES,
+      INITIAL_TEAM,
+      INITIAL_FRAMES,
+      INITIAL_TRACKS,
+      INITIAL_APPLICATIONS
+    } = await import('../utils/seedData.js');
+
+    const resetCol = async (colName, defaults) => {
+      const snap = await getDocs(collection(this.db, colName));
+      await Promise.all(snap.docs.map((d) => deleteDoc(doc(this.db, colName, d.id))));
+      await Promise.all(
+        defaults.map((item, idx) =>
+          setDoc(doc(this.db, colName, String(item.id)), { ...item, _order: idx })
+        )
+      );
+    };
+
+    await Promise.all([
+      resetCol('codx_articles', INITIAL_ARTICLES),
+      resetCol('codx_officers', INITIAL_TEAM),
+      resetCol('frames', INITIAL_FRAMES),
+      resetCol('codx_committees', INITIAL_TRACKS),
+      resetCol('applications', INITIAL_APPLICATIONS)
+    ]);
+
+    const nowVer = Date.now();
+    await this._bumpManifest({
+      framesVersion: nowVer,
+      articlesVersion: nowVer,
+      officersVersion: nowVer,
+      committeesVersion: nowVer
+    });
+
+    this._safeSetLocalAdminList(STORAGE_KEYS.ARTICLES, INITIAL_ARTICLES, nowVer);
+    this._safeSetLocalAdminList(STORAGE_KEYS.TEAM, INITIAL_TEAM, nowVer);
+    this._safeSetLocalAdminList(STORAGE_KEYS.FRAMES, INITIAL_FRAMES, nowVer);
+    this._safeSetLocalAdminList(STORAGE_KEYS.TRACKS, INITIAL_TRACKS, nowVer);
+    this._safeSetLocalAdminList(STORAGE_KEYS.APPLICATIONS, INITIAL_APPLICATIONS);
 
     this.listeners.articles.forEach((cb) => cb(INITIAL_ARTICLES));
     this.listeners.team.forEach((cb) => cb(INITIAL_TEAM));

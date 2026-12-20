@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import * as THREE from 'three';
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 
 function checkWebGLAvailable() {
   if (typeof window === 'undefined') return false;
@@ -241,6 +242,7 @@ const FALLBACK_STYLE = {
 export default function ChristmasSpaceBackground() {
   const canvasRef = useRef(null);
   const [webglSupported, setWebglSupported] = useState(() => checkWebGLAvailable());
+  const [isCompiled, setIsCompiled] = useState(false);
 
   useEffect(() => {
     if (!webglSupported) {
@@ -431,6 +433,10 @@ export default function ChristmasSpaceBackground() {
       })
     );
 
+    // Batch identical tube shaders (spiral ribbons, bough swags, pedestal rings) into 2 single draw calls
+    const coreGeometries = [];
+    const auraGeometries = [];
+
     const GARLAND_COUNT = 3;
     const CURVE_POINTS = 90;
     for (let g = 0; g < GARLAND_COUNT; g++) {
@@ -454,11 +460,8 @@ export default function ChristmasSpaceBackground() {
 
       const curve = new THREE.CatmullRomCurve3(pts);
 
-      const coreGeo = track(buildTaperedTubeGeometry(curve, 210, 0.025, 0.008, 8, false));
-      treeGroup.add(new THREE.Mesh(coreGeo, coreTubeMat));
-
-      const auraGeo = track(buildTaperedTubeGeometry(curve, 160, 0.098, 0.036, 8, false));
-      treeGroup.add(new THREE.Mesh(auraGeo, auraTubeMat));
+      coreGeometries.push(buildTaperedTubeGeometry(curve, 210, 0.025, 0.008, 8, false));
+      auraGeometries.push(buildTaperedTubeGeometry(curve, 160, 0.098, 0.036, 8, false));
     }
 
     // -------------------------------------------------------------------------
@@ -497,15 +500,10 @@ export default function ChristmasSpaceBackground() {
       }
 
       const swagCurve = new THREE.CatmullRomCurve3(loopPts, true);
-      const swagCoreGeo = track(
-        buildTaperedTubeGeometry(swagCurve, SAMPLES, 0.011, 0.011, 6, true)
-      );
-      const swagAuraGeo = track(
+      coreGeometries.push(buildTaperedTubeGeometry(swagCurve, SAMPLES, 0.011, 0.011, 6, true));
+      auraGeometries.push(
         buildTaperedTubeGeometry(swagCurve, Math.round(SAMPLES * 0.75), 0.044, 0.044, 6, true)
       );
-
-      treeGroup.add(new THREE.Mesh(swagCoreGeo, coreTubeMat));
-      treeGroup.add(new THREE.Mesh(swagAuraGeo, auraTubeMat));
     }
 
     // -------------------------------------------------------------------------
@@ -526,11 +524,18 @@ export default function ChristmasSpaceBackground() {
         );
       }
       const ringCurve = new THREE.CatmullRomCurve3(ringPts, true);
-      const rAuraGeo = track(
+      auraGeometries.push(
         buildTaperedTubeGeometry(ringCurve, 72, idx === 0 ? 0.036 : 0.028, 0.028, 6, true)
       );
-      treeGroup.add(new THREE.Mesh(rAuraGeo, auraTubeMat));
     });
+
+    const mergedCoreGeo = track(mergeGeometries(coreGeometries, false));
+    coreGeometries.forEach((g) => g.dispose());
+    if (mergedCoreGeo) treeGroup.add(new THREE.Mesh(mergedCoreGeo, coreTubeMat));
+
+    const mergedAuraGeo = track(mergeGeometries(auraGeometries, false));
+    auraGeometries.forEach((g) => g.dispose());
+    if (mergedAuraGeo) treeGroup.add(new THREE.Mesh(mergedAuraGeo, auraTubeMat));
 
     // -------------------------------------------------------------------------
     // 4. Lush Glowing Yellow Foliage Particles, Twinkling Baubles & Inner Aura
@@ -1515,9 +1520,25 @@ export default function ChristmasSpaceBackground() {
       animationFrameId = requestAnimationFrame(animate);
     };
 
-    animationFrameId = requestAnimationFrame(animate);
+    let isCancelled = false;
+    const bootScene = async () => {
+      // Precompile WebGL shaders behind the intro overlay so the first frame does not stall on iOS WebKit
+      if (typeof renderer.compileAsync === 'function') {
+        try {
+          await renderer.compileAsync(scene, camera);
+        } catch {
+          // continue cleanly if driver doesn't support async shader compile
+        }
+      }
+      if (isCancelled) return;
+      setIsCompiled(true);
+      lastTime = performance.now();
+      animationFrameId = requestAnimationFrame(animate);
+    };
+    bootScene();
 
     return () => {
+      isCancelled = true;
       cancelAnimationFrame(animationFrameId);
       window.removeEventListener('scroll', handleScroll);
       window.removeEventListener('resize', handleResize);
@@ -1536,7 +1557,15 @@ export default function ChristmasSpaceBackground() {
 
   return (
     <>
-      <canvas ref={canvasRef} aria-hidden="true" style={CANVAS_STYLE} />
+      <canvas
+        ref={canvasRef}
+        aria-hidden="true"
+        style={{
+          ...CANVAS_STYLE,
+          opacity: isCompiled ? CANVAS_STYLE.opacity : 0,
+          transition: 'opacity 0.55s ease-out',
+        }}
+      />
       <div aria-hidden="true" style={READING_VEIL_STYLE} />
     </>
   );

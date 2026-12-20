@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, Suspense, lazy } from 'react';
 import { AnimatePresence } from 'framer-motion';
 import CyberBackground from './components/CyberBackground';
 import ChristmasSpaceBackground from './components/ChristmasSpaceBackground';
@@ -6,18 +6,39 @@ import RocketIntroSequence from './components/RocketIntroSequence';
 import SkeletalMascot from './components/SkeletalMascot';
 import Navbar from './components/Navbar';
 import Hero from './components/Hero';
+import CommunityEvents from './components/CommunityEvents';
 import About from './components/About';
 import WhatWeDo from './components/WhatWeDo';
-import CommunityEvents from './components/CommunityEvents';
-import PfpGenerator from './components/PfpGenerator';
 import Leadership from './components/Leadership';
 import ContactSection from './components/ContactSection';
-import AdminPortal from './components/AdminPortal';
+import EventPassBannerModal from './components/EventPassBannerModal';
+import ErrorBoundary from './components/ErrorBoundary';
+import OfflineBanner from './components/OfflineBanner';
+import { firebaseData } from './services/firebaseService';
 import { cyberAudio } from './utils/audioSynth';
+
+const PfpGenerator = lazy(() => import('./components/PfpGenerator'));
+
+function PfpSectionSkeleton() {
+  return (
+    <section id="pfp-forge" className="relative py-28 z-10 border-t border-white/[0.06]" aria-busy="true">
+      <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
+        <div className="max-w-3xl mx-auto text-center mb-16 space-y-4">
+          <div className="h-6 w-56 mx-auto rounded-full bg-purple-900/35 border border-purple-400/20 animate-pulse" />
+          <div className="h-11 w-80 max-w-full mx-auto rounded-2xl bg-purple-900/25 animate-pulse" />
+          <div className="h-5 w-96 max-w-full mx-auto rounded-xl bg-white/[0.04] animate-pulse" />
+        </div>
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 max-w-6xl mx-auto">
+          <div className="lg:col-span-6 h-[500px] rounded-3xl glass-panel border border-white/10 animate-pulse" />
+          <div className="lg:col-span-6 h-[500px] rounded-3xl glass-panel border border-white/10 animate-pulse" />
+        </div>
+      </div>
+    </section>
+  );
+}
 
 export default function App() {
   const [showRocketIntro, setShowRocketIntro] = useState(true);
-  const [isAdminOpen, setIsAdminOpen] = useState(false);
   const [showLiteSuggestion, setShowLiteSuggestion] = useState(false);
   const [toastMessage, setToastMessage] = useState('');
   const [toastVisible, setToastVisible] = useState(false);
@@ -60,7 +81,6 @@ export default function App() {
       rafId = requestAnimationFrame(measure);
     };
 
-    // Delay slightly past initial mount spike so measurement reflects steady rendering
     const startTimer = setTimeout(() => {
       lastTs = performance.now();
       rafId = requestAnimationFrame(measure);
@@ -72,20 +92,6 @@ export default function App() {
     };
   }, []);
 
-  // hidden shortcut to open the council admin portal: ctrl+shift+a
-  useEffect(() => {
-    const handleKeyDown = (e) => {
-      if ((e.ctrlKey || e.metaKey) && e.shiftKey && (e.key === 'A' || e.key === 'a')) {
-        e.preventDefault();
-        cyberAudio.playClick();
-        setIsAdminOpen((prev) => !prev);
-      }
-    };
-
-    window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
-  }, []);
-
   const showToast = (msg) => {
     setToastMessage(msg);
     setToastVisible(true);
@@ -94,7 +100,6 @@ export default function App() {
     }, 3500);
   };
 
-  // warn when a change could not be saved to the shared database
   useEffect(() => {
     const handleSyncError = (e) => {
       setToastMessage((e.detail && e.detail.message) || 'Could not sync to the database.');
@@ -123,7 +128,6 @@ export default function App() {
 
   return (
     <div className="relative min-h-screen bg-transparent text-slate-100 font-['Outfit',sans-serif] selection:bg-[#6D28D9] selection:text-white">
-      
       {/* rocket launch intro animation */}
       <AnimatePresence>
         {showRocketIntro && (
@@ -131,43 +135,55 @@ export default function App() {
         )}
       </AnimatePresence>
 
-      {/* original space-y purple nebula & starfield background */}
-      <CyberBackground />
+      {/* original space-y purple nebula & starfield background (paused behind rocket intro) */}
+      <CyberBackground isPaused={showRocketIntro} />
 
-      {/* centered glowing golden 3D WebGL Christmas tree layer */}
-      <ChristmasSpaceBackground />
+      {/* centered glowing golden 3D WebGL Christmas tree layer with isolated WebGL ErrorBoundary */}
+      <ErrorBoundary
+        fallback={
+          <div
+            aria-hidden="true"
+            className="fixed inset-0 -z-10 pointer-events-none bg-gradient-to-b from-[#0c0519]/90 via-[#090313]/90 to-[#05010a]/95"
+          />
+        }
+      >
+        <ChristmasSpaceBackground />
+      </ErrorBoundary>
 
       {/* navbar */}
-      <Navbar 
-        onOpenAdmin={() => setIsAdminOpen(true)}
-        onOpenJoinModal={handleOpenJoinModal}
-      />
+      <Navbar onOpenJoinModal={handleOpenJoinModal} />
 
       {/* dextron mascot fixed in bottom right */}
       <div className="fixed bottom-6 right-6 z-40 pointer-events-auto">
         <SkeletalMascot />
       </div>
 
-      {/* page sections */}
+      {/* page sections in exact sequence: Home -> Events -> About -> Programs -> PFP Frame -> Members -> Join */}
       <main id="main-content" className="relative z-10 flex flex-col">
+        <EventPassBannerModal onShowToast={showToast} />
         <Hero onOpenJoinModal={handleOpenJoinModal} />
+        <ErrorBoundary sectionName="Events & Articles">
+          <CommunityEvents />
+        </ErrorBoundary>
         <About />
-        <WhatWeDo />
-        <CommunityEvents />
-        <PfpGenerator onShowToast={showToast} />
-        <Leadership />
-        <ContactSection 
-          onOpenAdmin={() => setIsAdminOpen(true)}
-          onShowToast={showToast}
-        />
+        <ErrorBoundary sectionName="Degree Programs">
+          <WhatWeDo />
+        </ErrorBoundary>
+        <ErrorBoundary sectionName="PFP Frame Studio">
+          <Suspense fallback={<PfpSectionSkeleton />}>
+            <PfpGenerator onShowToast={showToast} />
+          </Suspense>
+        </ErrorBoundary>
+        <ErrorBoundary sectionName="Members Directory">
+          <Leadership />
+        </ErrorBoundary>
+        <ErrorBoundary sectionName="Student Membership Portal">
+          <ContactSection onShowToast={showToast} />
+        </ErrorBoundary>
       </main>
 
-      {/* admin dashboard modal */}
-      <AdminPortal 
-        isOpen={isAdminOpen}
-        onClose={() => setIsAdminOpen(false)}
-        onShowToast={showToast}
-      />
+      {/* slim offline / reconnect indicator */}
+      <OfflineBanner onReconnect={() => firebaseData.retryPublicSync()} />
 
       {/* low-FPS Lite Mode suggestion banner for borderline devices */}
       {showLiteSuggestion && (
@@ -190,9 +206,7 @@ export default function App() {
               onClick={() => {
                 try {
                   sessionStorage.setItem('codx_site_mode', 'full');
-                } catch {
-                  // ignore storage errors
-                }
+                } catch {}
                 setShowLiteSuggestion(false);
               }}
               className="py-1.5 px-3 rounded-lg bg-white/[0.06] hover:bg-white/[0.12] border border-white/10 text-slate-300 cursor-pointer"
@@ -205,8 +219,8 @@ export default function App() {
 
       {/* feedback toast */}
       {toastVisible && (
-        <div 
-          role="status" 
+        <div
+          role="status"
           aria-live="polite"
           className="fixed bottom-28 right-6 z-50 flex items-center gap-3 px-4 py-3 rounded-2xl bg-[#0e071c]/95 border border-[#8B5CF6]/50 shadow-[0_0_30px_rgba(139,92,246,0.3)] backdrop-blur-xl animate-bounce-subtle"
         >
@@ -216,7 +230,6 @@ export default function App() {
           </span>
         </div>
       )}
-
     </div>
   );
 }

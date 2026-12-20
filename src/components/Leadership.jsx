@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { motion } from 'framer-motion';
-import { Users, Search, Crown, Award, Sparkles } from 'lucide-react';
+import { Users, Search, Crown, Award, Sparkles, WifiOff, RotateCcw } from 'lucide-react';
 import { GithubIcon, LinkedinIcon, FacebookIcon } from './BrandIcons';
 import { firebaseData } from '../services/firebaseService';
 import { cyberAudio } from '../utils/audioSynth';
@@ -8,18 +8,31 @@ import { cyberAudio } from '../utils/audioSynth';
 const SUFFIXES = new Set(['II', 'III', 'IV', 'JR', 'JR.', 'SR', 'SR.']);
 
 export default function Leadership() {
-  const [team, setTeam] = useState([]);
+  const [teamState, setTeamState] = useState({
+    items: [],
+    loading: true,
+    isCachedFallback: false,
+    error: null
+  });
   const [filterType, setFilterType] = useState('ALL');
   const [searchQuery, setSearchQuery] = useState('');
+  const [brokenAvatars, setBrokenAvatars] = useState({});
 
   useEffect(() => {
-    const unsub = firebaseData.subscribeTeam((data) => {
-      setTeam(data || []);
+    const unsub = firebaseData.subscribePublicCollection('team', (state) => {
+      setTeamState({
+        items: Array.isArray(state?.items) ? state.items : [],
+        loading: Boolean(state?.loading),
+        isCachedFallback: Boolean(state?.isCachedFallback),
+        error: state?.error || null
+      });
     });
     return () => {
       if (typeof unsub === 'function') unsub();
     };
   }, []);
+
+  const team = teamState.items;
 
   const getInitials = (name) => {
     if (!name) return 'CX';
@@ -94,13 +107,13 @@ export default function Leadership() {
         >
           <div className="inline-flex items-center gap-2 px-3.5 py-1 rounded-full bg-[#120726]/85 border border-[#FFD700]/30 text-[#FFD700] text-xs font-mono mb-3 shadow-[0_0_15px_rgba(255,215,0,0.12)]">
             <Users className="w-3.5 h-3.5 text-[#FFD700]" aria-hidden="true" />
-            <span className="font-bold">COLLECTIVE OF DIGITAL XPLORERS // COUNCIL DIRECTORY</span>
+            <span className="font-bold">COLLECTIVE OF DIGITAL XPLORERS // MEMBERS DIRECTORY</span>
           </div>
           <h2 className="text-3xl sm:text-4xl lg:text-5xl font-['Space_Grotesk'] font-bold text-white mb-4">
-            OFFICERS & <span className="text-[#FFD700]">LEADERSHIP</span>
+            CODX <span className="text-[#FFD700]">MEMBERS</span>
           </h2>
           <p className="text-[#A1A1AA] text-sm sm:text-base leading-relaxed font-light max-w-2xl mx-auto">
-            Meet the official Executive Board, Directors, and Committee Officers leading technology, creatives, media, and student programs at FEU Diliman.
+            Meet our official Executive Board, Directors, and Committee Members leading technology, creatives, media, and student programs at FEU Diliman.
           </p>
         </motion.div>
 
@@ -118,7 +131,7 @@ export default function Leadership() {
                   : 'bg-[#0c0518]/75 text-[#A1A1AA] hover:text-white border border-white/10'
               }`}
             >
-              ALL OFFICERS ({team.length})
+              ALL MEMBERS ({team.length})
             </button>
 
             <button
@@ -180,17 +193,69 @@ export default function Leadership() {
           </div>
         </div>
 
-        {/* Officer Roster Grid */}
+        {teamState.isCachedFallback && (
+          <div className="max-w-7xl mx-auto mb-5 px-4 py-2 rounded-xl bg-amber-500/10 border border-amber-400/35 text-xs font-mono text-amber-200 flex items-center justify-between gap-3">
+            <span className="flex items-center gap-2">
+              <WifiOff className="w-3.5 h-3.5 text-[#FFD700] shrink-0" aria-hidden="true" />
+              <span>Showing cached copy (live server unreachable).</span>
+            </span>
+            <button
+              type="button"
+              onClick={() => firebaseData.loadPublicCollection('team', { forceRefresh: true })}
+              className="px-2.5 py-1 rounded-lg bg-amber-400/20 hover:bg-amber-400/30 border border-amber-300/40 text-[#FFD700] font-bold cursor-pointer"
+            >
+              Retry
+            </button>
+          </div>
+        )}
+
+        {/* Members Roster Grid (Frosted Skeletons -> Error Retry -> Empty State -> Real Members) */}
+        {teamState.loading ? (
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-3.5 max-w-7xl mx-auto" aria-busy="true" aria-label="Loading CODX members roster">
+            {[0, 1, 2, 3, 4, 5, 6, 7].map((idx) => (
+              <div
+                key={idx}
+                className="glass-card p-3.5 rounded-2xl border border-purple-500/25 h-[84px] flex items-center gap-3 animate-pulse"
+              >
+                <div className="w-11 h-11 rounded-xl bg-purple-950/60 shrink-0" />
+                <div className="flex-1 space-y-2">
+                  <div className="h-3.5 w-32 rounded bg-white/10" />
+                  <div className="h-3 w-24 rounded bg-purple-500/25" />
+                </div>
+              </div>
+            ))}
+          </div>
+        ) : teamState.error && team.length === 0 ? (
+          <div className="text-center py-10 px-4 rounded-2xl glass-panel border border-amber-400/35 max-w-md mx-auto space-y-2.5">
+            <WifiOff className="w-7 h-7 text-[#FFD700] mx-auto" aria-hidden="true" />
+            <div className="text-sm font-mono text-slate-200 font-bold">{teamState.error}</div>
+            <button
+              type="button"
+              onClick={() => firebaseData.loadPublicCollection('team', { forceRefresh: true })}
+              className="mt-2 min-h-[38px] px-4 py-1.5 rounded-xl btn-glass-gold text-xs font-mono font-bold inline-flex items-center gap-1.5 cursor-pointer"
+            >
+              <RotateCcw className="w-3.5 h-3.5 text-[#FFD700]" aria-hidden="true" />
+              <span>Retry</span>
+            </button>
+          </div>
+        ) : team.length === 0 ? (
+          <div className="text-center py-12 px-4 rounded-2xl glass-panel max-w-md mx-auto space-y-2">
+            <Users className="w-8 h-8 text-slate-400 mx-auto" aria-hidden="true" />
+            <div className="text-sm font-mono text-slate-200 font-bold">No members listed yet.</div>
+          </div>
+        ) : (
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-3.5 max-w-7xl mx-auto">
           {filteredTeam.map((member, idx) => {
-            const cat = classifyMember(member);
-            const isPresident = (member.badge || '').toUpperCase() === 'PRESIDENT' || member.role === 'President';
+            const safeName = member?.name || 'CODX Member';
+            const cat = classifyMember(member || {});
+            const isPresident = (member?.badge || '').toUpperCase() === 'PRESIDENT' || member?.role === 'President';
             const isExec = cat === 'EXEC';
             const isDirector = cat === 'DIRECTOR';
+            const hasAvatar = Boolean(member?.avatar) && !brokenAvatars[member.id];
 
             return (
               <motion.div
-                key={member.id}
+                key={member?.id || idx}
                 initial={{ opacity: 0, y: 10 }}
                 whileInView={{ opacity: 1, y: 0 }}
                 viewport={{ once: true, margin: '-30px' }}
@@ -207,15 +272,17 @@ export default function Leadership() {
               >
                 {/* Avatar / Initial Monogram */}
                 <div className="relative w-11 h-11 rounded-xl overflow-hidden shrink-0 border border-white/10 bg-gradient-to-br from-[#1c0c38] to-[#080312] flex items-center justify-center group-hover:border-[#FFD700]/50 transition-all shadow-inner">
-                  {member.avatar ? (
+                  {hasAvatar ? (
                     <img 
                       src={member.avatar} 
-                      alt={member.name}
+                      alt={safeName}
+                      loading="lazy"
+                      onError={() => setBrokenAvatars((prev) => ({ ...prev, [member.id]: true }))}
                       className="w-full h-full object-cover"
                     />
                   ) : (
                     <span className="text-xs font-['Space_Grotesk'] font-bold text-[#FFD700] tracking-wider group-hover:scale-110 transition-transform">
-                      {getInitials(member.name)}
+                      {getInitials(safeName)}
                     </span>
                   )}
 
@@ -240,9 +307,9 @@ export default function Leadership() {
                 <div className="flex-1 min-w-0 flex flex-col justify-center">
                   <h3
                     className="text-xs sm:text-sm font-['Space_Grotesk'] font-bold text-white group-hover:text-[#FFD700] transition-colors truncate"
-                    title={member.name}
+                    title={safeName}
                   >
-                    {member.name}
+                    {safeName}
                   </h3>
 
                   <div className="flex items-center gap-1.5 mt-0.5">
@@ -255,13 +322,13 @@ export default function Leadership() {
                         ? 'bg-purple-600/25 text-purple-200 border border-purple-400/40'
                         : 'bg-white/[0.06] text-slate-200 border border-white/15'
                     }`}>
-                      {member.badge || 'OFFICER'}
+                      {member?.badge || 'MEMBER'}
                     </span>
                     <span
                       className="text-[11px] font-mono text-slate-200 truncate"
-                      title={member.role}
+                      title={member?.role || 'Member'}
                     >
-                      {member.role}
+                      {member?.role || 'Member'}
                     </span>
                   </div>
 
@@ -317,12 +384,13 @@ export default function Leadership() {
             );
           })}
         </div>
+        )}
 
-        {/* Empty State */}
-        {filteredTeam.length === 0 && (
+        {/* Search Empty State */}
+        {!teamState.loading && team.length > 0 && filteredTeam.length === 0 && (
           <div className="text-center py-12 px-4 rounded-2xl glass-panel max-w-md mx-auto">
             <Users className="w-8 h-8 text-slate-400 mx-auto mb-2" />
-            <div className="text-sm font-mono text-slate-200 font-bold">No officers found matching "{searchQuery}"</div>
+            <div className="text-sm font-mono text-slate-200 font-bold">No members found matching "{searchQuery}"</div>
             <button
               onClick={() => {
                 setSearchQuery('');
@@ -340,10 +408,10 @@ export default function Leadership() {
           <div className="flex flex-wrap items-center gap-3">
             <span className="flex items-center gap-1.5 text-[#FFD700] font-semibold">
               <span className="w-2 h-2 rounded-full bg-[#FFD700]" />
-              <span>OFFICIAL CODX OFFICERS ROSTER</span>
+              <span>OFFICIAL CODX MEMBERS &amp; OFFICERS ROSTER</span>
             </span>
             <span>•</span>
-            <span>{team.length} ACTIVE OFFICERS</span>
+            <span>{team.length} ACTIVE MEMBERS</span>
             <span>•</span>
             <span>FEU DILIMAN</span>
           </div>

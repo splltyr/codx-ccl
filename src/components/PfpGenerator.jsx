@@ -8,13 +8,20 @@ import {
   Layers,
   RotateCcw,
   ZoomIn,
-  Move
+  Move,
+  WifiOff
 } from 'lucide-react';
 import { firebaseData } from '../services/firebaseService';
 import { cyberAudio } from '../utils/audioSynth';
 
 export default function PfpGenerator({ onShowToast }) {
-  const [frames, setFrames] = useState([]);
+  const [framesState, setFramesState] = useState({
+    items: [],
+    loading: false,
+    isCachedFallback: false,
+    error: null,
+    requested: false
+  });
   const [selectedFrame, setSelectedFrame] = useState(null);
   const [userImage, setUserImage] = useState(null);
   const [overlayImage, setOverlayImage] = useState(null);
@@ -22,23 +29,65 @@ export default function PfpGenerator({ onShowToast }) {
   const [pan, setPan] = useState({ x: 0, y: 0 });
   const [isDragging, setIsDragging] = useState(false);
 
+  const sectionRef = useRef(null);
   const canvasRef = useRef(null);
   const fileInputRef = useRef(null);
   const isDraggingRef = useRef(false);
   const lastPointerRef = useRef({ x: 0, y: 0 });
 
-  // Subscribe to frames from Firebase
+  const frames = framesState.items;
+
+  // Lazy-load frames ONLY when user scrolls near #pfp-forge or opens/clicks into it
   useEffect(() => {
-    const unsub = firebaseData.subscribeFrames((items) => {
-      const list = items || [];
-      setFrames(list);
-      setSelectedFrame((prev) => {
-        if (list.length === 0) return null;
-        if (!prev || !list.some((f) => f.id === prev.id)) return list[0];
-        return prev;
-      });
-    });
+    const unsub = firebaseData.subscribePublicCollection(
+      'frames',
+      (state) => {
+        const list = Array.isArray(state?.items) ? state.items : [];
+        setFramesState({
+          items: list,
+          loading: Boolean(state?.loading),
+          isCachedFallback: Boolean(state?.isCachedFallback),
+          error: state?.error || null,
+          requested: Boolean(state?.requested)
+        });
+        setSelectedFrame((prev) => {
+          if (list.length === 0) return null;
+          if (!prev || !list.some((f) => f.id === prev.id)) return list[0];
+          return prev;
+        });
+      },
+      { autoFetch: false }
+    );
+
+    const triggerLoad = () => {
+      firebaseData.loadPublicCollection('frames');
+    };
+
+    const target = sectionRef.current;
+    let observer = null;
+    if (target && typeof IntersectionObserver !== 'undefined') {
+      observer = new IntersectionObserver(
+        (entries) => {
+          if (entries.some((entry) => entry.isIntersecting)) {
+            triggerLoad();
+            if (observer) observer.disconnect();
+          }
+        },
+        { rootMargin: '360px 0px' }
+      );
+      observer.observe(target);
+    } else {
+      triggerLoad();
+    }
+
+    const handleHashOrClick = () => {
+      if (window.location.hash === '#pfp-forge') triggerLoad();
+    };
+    window.addEventListener('hashchange', handleHashOrClick);
+
     return () => {
+      if (observer) observer.disconnect();
+      window.removeEventListener('hashchange', handleHashOrClick);
       if (typeof unsub === 'function') unsub();
     };
   }, []);
@@ -46,15 +95,23 @@ export default function PfpGenerator({ onShowToast }) {
   // Load custom PNG overlay if present on selected frame
   useEffect(() => {
     const overlaySrc = selectedFrame?.overlayUrl || selectedFrame?.customPng;
-    if (overlaySrc) {
-      const img = new Image();
-      img.crossOrigin = 'anonymous';
-      img.onload = () => setOverlayImage(img);
-      img.onerror = () => setOverlayImage(null);
-      img.src = overlaySrc;
-    } else {
-      setOverlayImage(null);
+    if (!overlaySrc) {
+      const clearTimer = setTimeout(() => setOverlayImage(null), 0);
+      return () => clearTimeout(clearTimer);
     }
+    let cancelled = false;
+    const img = new Image();
+    img.crossOrigin = 'anonymous';
+    img.onload = () => {
+      if (!cancelled) setOverlayImage(img);
+    };
+    img.onerror = () => {
+      if (!cancelled) setOverlayImage(null);
+    };
+    img.src = overlaySrc;
+    return () => {
+      cancelled = true;
+    };
   }, [selectedFrame]);
 
   // Scroll-to-zoom directly over the canvas
@@ -374,7 +431,7 @@ export default function PfpGenerator({ onShowToast }) {
   };
 
   return (
-    <section id="pfp-forge" className="relative py-28 z-10 border-t border-white/[0.06]">
+    <section ref={sectionRef} id="pfp-forge" className="relative py-28 z-10 border-t border-white/[0.06]">
       <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
         
         {/* Section Header */}
@@ -516,60 +573,114 @@ export default function PfpGenerator({ onShowToast }) {
                   <span>OFFICIAL EVENT & ORG FRAMES</span>
                 </div>
                 <span className="text-[11px] font-mono text-[#A1A1AA]">
-                  {frames.length} AVAILABLE
+                  {framesState.loading || !framesState.requested ? 'LOADING...' : `${frames.length} AVAILABLE`}
                 </span>
               </div>
 
-              {/* Frames List */}
-              <div 
-                className="space-y-2.5 max-h-[360px] overflow-y-auto pr-1"
-                role="radiogroup"
-                aria-label="Official Event Frames"
-              >
-                {frames.map((frame) => {
-                  const isSelected = selectedFrame?.id === frame.id;
-                  return (
-                    <button
-                      key={frame.id}
-                      onClick={() => {
-                        cyberAudio.playClick();
-                        setSelectedFrame(frame);
-                      }}
-                      role="radio"
-                      aria-checked={isSelected}
-                      className={`w-full min-h-[52px] p-3.5 rounded-2xl border text-left transition-all flex items-center justify-between group active:scale-[0.99] ${
-                        isSelected
-                          ? 'bg-[#120726] border-[#FFD700] shadow-[0_0_20px_rgba(255,215,0,0.15)]'
-                          : 'bg-white/[0.02] border-white/10 hover:border-[#FFD700]/30 hover:bg-white/[0.04]'
-                      }`}
-                    >
-                      <div className="space-y-0.5">
-                        <div className="flex items-center gap-2">
-                          <span className={`text-xs font-mono font-bold ${isSelected ? 'text-[#FFD700]' : 'text-white'}`}>
-                            {frame.title}
-                          </span>
-                          <span 
-                            className="w-2.5 h-2.5 rounded-full" 
-                            style={{ backgroundColor: frame.accentColor || '#FFD700' }}
-                            aria-hidden="true"
-                          />
-                        </div>
-                        <div className="text-[11px] text-[#A1A1AA] font-mono">
-                          {frame.event} • <span className="text-[#FFD700] font-semibold">{frame.badge}</span>
-                        </div>
-                      </div>
+              {framesState.isCachedFallback && (
+                <div className="px-3 py-2 rounded-xl bg-amber-500/10 border border-amber-400/35 text-[11px] font-mono text-amber-200 flex items-center justify-between gap-2">
+                  <span className="flex items-center gap-1.5">
+                    <WifiOff className="w-3.5 h-3.5 text-[#FFD700] shrink-0" aria-hidden="true" />
+                    <span>Showing cached copy</span>
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => firebaseData.loadPublicCollection('frames', { forceRefresh: true })}
+                    className="text-[#FFD700] font-bold underline cursor-pointer"
+                  >
+                    Retry
+                  </button>
+                </div>
+              )}
 
-                      <div className={`w-6 h-6 rounded-full flex items-center justify-center shrink-0 ${
-                        isSelected 
-                          ? 'bg-[#FFD700] text-black font-bold' 
-                          : 'border border-white/20 text-transparent'
-                      }`}>
-                        <Check className="w-3.5 h-3.5" aria-hidden="true" />
+              {/* Frames List (Frosted Skeletons -> Error Retry -> Clean Empty State -> Real Frames) */}
+              {framesState.loading || !framesState.requested ? (
+                <div className="space-y-2.5 min-h-[260px]" aria-busy="true" aria-label="Loading official frames">
+                  {[0, 1, 2, 3].map((idx) => (
+                    <div
+                      key={idx}
+                      className="w-full min-h-[58px] p-3.5 rounded-2xl border border-purple-500/20 bg-purple-950/35 animate-pulse flex items-center justify-between"
+                    >
+                      <div className="space-y-2 flex-1">
+                        <div className="h-3.5 w-44 rounded bg-white/10" />
+                        <div className="h-2.5 w-32 rounded bg-white/[0.06]" />
                       </div>
-                    </button>
-                  );
-                })}
-              </div>
+                      <div className="w-6 h-6 rounded-full bg-white/10 shrink-0" />
+                    </div>
+                  ))}
+                </div>
+              ) : framesState.error && frames.length === 0 ? (
+                <div className="min-h-[220px] flex flex-col items-center justify-center p-6 rounded-2xl border border-amber-400/30 bg-black/40 text-center space-y-2.5">
+                  <WifiOff className="w-6 h-6 text-[#FFD700]" aria-hidden="true" />
+                  <div className="text-xs font-mono text-slate-200">{framesState.error}</div>
+                  <button
+                    type="button"
+                    onClick={() => firebaseData.loadPublicCollection('frames', { forceRefresh: true })}
+                    className="px-4 py-1.5 rounded-xl btn-glass-gold text-xs font-mono font-bold cursor-pointer inline-flex items-center gap-1.5"
+                  >
+                    <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
+                    <span>Retry</span>
+                  </button>
+                </div>
+              ) : frames.length === 0 ? (
+                <div className="min-h-[220px] flex flex-col items-center justify-center p-6 rounded-2xl border border-white/10 bg-black/35 text-center space-y-2">
+                  <Layers className="w-6 h-6 text-[#FFD700]/70" aria-hidden="true" />
+                  <div className="text-xs font-mono text-slate-200 font-bold">No frames published yet.</div>
+                  <p className="text-[11px] font-mono text-slate-400">
+                    You can still upload your photo and download your portrait.
+                  </p>
+                </div>
+              ) : (
+                <div
+                  className="space-y-2.5 max-h-[360px] overflow-y-auto pr-1"
+                  role="radiogroup"
+                  aria-label="Official Event Frames"
+                >
+                  {frames.map((frame, idx) => {
+                    const isSelected = selectedFrame?.id === frame.id;
+                    return (
+                      <button
+                        key={frame.id || idx}
+                        onClick={() => {
+                          cyberAudio.playClick();
+                          setSelectedFrame(frame);
+                        }}
+                        role="radio"
+                        aria-checked={isSelected}
+                        className={`w-full min-h-[52px] p-3.5 rounded-2xl border text-left transition-all flex items-center justify-between group active:scale-[0.99] ${
+                          isSelected
+                            ? 'bg-[#120726] border-[#FFD700] shadow-[0_0_20px_rgba(255,215,0,0.15)]'
+                            : 'bg-white/[0.02] border-white/10 hover:border-[#FFD700]/30 hover:bg-white/[0.04]'
+                        }`}
+                      >
+                        <div className="space-y-0.5">
+                          <div className="flex items-center gap-2">
+                            <span className={`text-xs font-mono font-bold ${isSelected ? 'text-[#FFD700]' : 'text-white'}`}>
+                              {frame?.title || 'CODX Frame'}
+                            </span>
+                            <span
+                              className="w-2.5 h-2.5 rounded-full"
+                              style={{ backgroundColor: frame?.accentColor || '#FFD700' }}
+                              aria-hidden="true"
+                            />
+                          </div>
+                          <div className="text-[11px] text-[#A1A1AA] font-mono">
+                            {frame?.event || 'CODX Event'} • <span className="text-[#FFD700] font-semibold">{frame?.badge || 'OFFICIAL'}</span>
+                          </div>
+                        </div>
+
+                        <div className={`w-6 h-6 rounded-full flex items-center justify-center shrink-0 ${
+                          isSelected
+                            ? 'bg-[#FFD700] text-black font-bold'
+                            : 'border border-white/20 text-transparent'
+                        }`}>
+                          <Check className="w-3.5 h-3.5" aria-hidden="true" />
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
 
               {/* Download HD PFP Button */}
               <div className="pt-4 border-t border-white/[0.06]">

@@ -3,24 +3,33 @@ import { defineConfig } from 'vite'
 import react from '@vitejs/plugin-react'
 import tailwindcss from '@tailwindcss/vite'
 
-function liteRoutePlugin() {
-  const rewriteLite = (req, _res, next) => {
+function mpaRoutePlugin() {
+  const rewriteRoutes = (req, _res, next) => {
     if (req.url) {
       const [pathname, query] = req.url.split('?')
+      const suffix = query ? `?${query}` : ''
       if (pathname === '/lite' || pathname === '/lite/') {
-        req.url = '/lite/index.html' + (query ? `?${query}` : '')
+        req.url = '/lite/index.html' + suffix
+      } else if (pathname === '/pass' || pathname === '/pass/' || pathname.startsWith('/pass/')) {
+        if (!pathname.includes('.')) {
+          req.url = '/pass/index.html' + suffix
+        }
+      } else if (pathname === '/admin' || pathname === '/admin/' || pathname.startsWith('/admin/')) {
+        if (!pathname.includes('.')) {
+          req.url = '/admin/index.html' + suffix
+        }
       }
     }
     next()
   }
 
   return {
-    name: 'codx-lite-route',
+    name: 'codx-mpa-routes',
     configureServer(server) {
-      server.middlewares.use(rewriteLite)
+      server.middlewares.use(rewriteRoutes)
     },
     configurePreviewServer(server) {
-      server.middlewares.use(rewriteLite)
+      server.middlewares.use(rewriteRoutes)
     },
   }
 }
@@ -28,7 +37,7 @@ function liteRoutePlugin() {
 // https://vite.dev/config/
 export default defineConfig({
   plugins: [
-    liteRoutePlugin(),
+    mpaRoutePlugin(),
     tailwindcss(),
     react(),
   ],
@@ -37,8 +46,21 @@ export default defineConfig({
       input: {
         main: resolve(import.meta.dirname, 'index.html'),
         lite: resolve(import.meta.dirname, 'lite/index.html'),
+        admin: resolve(import.meta.dirname, 'admin/index.html'),
+        pass: resolve(import.meta.dirname, 'pass/index.html'),
+      },
+      output: {
+        manualChunks(id) {
+          if (id.includes('node_modules')) {
+            if (id.includes('html5-qrcode')) return 'vendor-qr-scanner';
+            if (id.includes('qrcode')) return 'vendor-qr-gen';
+            if (id.includes('three')) return 'vendor-three';
+            if (id.includes('firebase')) return 'vendor-firebase';
+            if (id.includes('framer-motion')) return 'vendor-motion';
+          }
+          return undefined;
+        },
       },
     },
   },
 })
-

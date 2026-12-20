@@ -4,12 +4,11 @@ import {
   VolumeX, 
   Menu, 
   X, 
-  Lock,
   Feather
 } from 'lucide-react';
 import { cyberAudio } from '../utils/audioSynth';
 
-export default function Navbar({ onOpenAdmin, onOpenJoinModal }) {
+export default function Navbar({ onOpenJoinModal }) {
   const [isScrolled, setIsScrolled] = useState(false);
   const [isAudioActive, setIsAudioActive] = useState(false);
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
@@ -20,7 +19,11 @@ export default function Navbar({ onOpenAdmin, onOpenJoinModal }) {
       setIsScrolled(window.scrollY > 20);
 
       // Section spy to highlight current active navbar item
-      const sections = ['hero', 'about', 'tracks', 'events', 'pfp-forge', 'council', 'contact'];
+      const sections = ['hero', 'events', 'about', 'tracks', 'pfp-forge', 'council', 'contact'];
+      if (window.innerHeight + window.scrollY >= document.documentElement.scrollHeight - 24) {
+        setActiveSection('contact');
+        return;
+      }
       const scrollPosition = window.scrollY + 200;
 
       for (let i = sections.length - 1; i >= 0; i--) {
@@ -47,12 +50,12 @@ export default function Navbar({ onOpenAdmin, onOpenJoinModal }) {
 
   const navLinks = [
     { id: 'hero', label: 'Home' },
+    { id: 'events', label: 'Events' },
     { id: 'about', label: 'About' },
     { id: 'tracks', label: 'Programs' },
-    { id: 'events', label: 'Events' },
     { id: 'pfp-forge', label: 'PFP Frame' },
-    { id: 'council', label: 'Officers' },
-    { id: 'contact', label: 'Join Us' },
+    { id: 'council', label: 'Members' },
+    { id: 'contact', label: 'Join' },
   ];
 
   const scrollTo = (id) => {
@@ -153,19 +156,6 @@ export default function Navbar({ onOpenAdmin, onOpenJoinModal }) {
               )}
             </button>
 
-            {/* officer admin login button */}
-            <button
-              onClick={() => {
-                cyberAudio.playClick();
-                onOpenAdmin();
-              }}
-              aria-label="Officer Admin Portal"
-              title="Officer Admin Portal"
-              className="min-h-[44px] min-w-[44px] rounded-xl bg-white/[0.03] border border-white/10 hover:border-[#FFD700]/40 text-slate-400 hover:text-[#FFD700] transition-all flex items-center justify-center cursor-pointer"
-            >
-              <Lock className="w-4 h-4" aria-hidden="true" />
-            </button>
-
             {/* join button */}
             <button
               onClick={() => {
@@ -238,16 +228,6 @@ export default function Navbar({ onOpenAdmin, onOpenJoinModal }) {
               <Feather className="w-3.5 h-3.5" aria-hidden="true" />
               <span>Lite Version (Low-Spec)</span>
             </a>
-            <button
-              onClick={() => {
-                setIsMobileMenuOpen(false);
-                onOpenAdmin();
-              }}
-              className="w-full min-h-[40px] rounded-xl bg-white/[0.03] border border-white/10 font-mono text-xs text-slate-300 hover:text-[#FFD700] flex items-center justify-center gap-2"
-            >
-              <Lock className="w-3.5 h-3.5" aria-hidden="true" />
-              <span>Officer Portal</span>
-            </button>
           </div>
         </div>
       )}

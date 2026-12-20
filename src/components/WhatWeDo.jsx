@@ -1,5 +1,5 @@
-import React, { useState, useEffect } from 'react';
-import { motion, AnimatePresence } from 'framer-motion';
+import React, { useState } from 'react';
+import { motion } from 'framer-motion';
 import { 
   Code2, 
   ShieldCheck, 
@@ -13,20 +13,10 @@ import {
   X
 } from 'lucide-react';
 import { cyberAudio } from '../utils/audioSynth';
+import ModalPortal from './ModalPortal';
 
 export default function WhatWeDo() {
   const [selectedProgram, setSelectedProgram] = useState(null);
-
-  // Close on Escape key
-  useEffect(() => {
-    const handleEsc = (e) => {
-      if (e.key === 'Escape' && selectedProgram) {
-        setSelectedProgram(null);
-      }
-    };
-    window.addEventListener('keydown', handleEsc);
-    return () => window.removeEventListener('keydown', handleEsc);
-  }, [selectedProgram]);
 
   const degreePrograms = [
     {
@@ -252,116 +242,109 @@ export default function WhatWeDo() {
           })}
         </div>
 
-        {/* Program Details Modal */}
-        <AnimatePresence>
+        {/* Program Details Modal rendered via document.body Portal */}
+        <ModalPortal
+          isOpen={Boolean(selectedProgram)}
+          onClose={() => setSelectedProgram(null)}
+          ariaLabelledBy="program-modal-title"
+        >
           {selectedProgram && (
-            <div 
-              className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/85 backdrop-blur-2xl"
-              role="dialog"
-              aria-modal="true"
-              aria-labelledby="program-modal-title"
-              onClick={(e) => {
-                if (e.target === e.currentTarget) setSelectedProgram(null);
-              }}
+            <motion.div 
+              initial={{ opacity: 0, scale: 0.96, y: 12 }}
+              animate={{ opacity: 1, scale: 1, y: 0 }}
+              transition={{ duration: 0.22, ease: [0.16, 1, 0.3, 1] }}
+              className="glass-panel p-6 sm:p-8 rounded-3xl border border-white/15 max-w-xl w-full max-h-[88vh] overflow-y-auto overscroll-contain bg-[#0c0618]/98 shadow-2xl"
             >
-              <motion.div 
-                initial={{ opacity: 0, scale: 0.95, y: 15 }}
-                animate={{ opacity: 1, scale: 1, y: 0 }}
-                exit={{ opacity: 0, scale: 0.95, y: 15 }}
-                transition={{ duration: 0.25, ease: [0.16, 1, 0.3, 1] }}
-                className="glass-panel p-6 sm:p-8 rounded-3xl border border-white/15 max-w-xl w-full max-h-[88vh] overflow-y-auto bg-[#0c0618]/95 shadow-2xl"
-              >
-                {/* Modal Header */}
-                <div className="flex items-start justify-between gap-4 pb-4 border-b border-white/10 mb-5">
-                  <div>
-                    <div className="flex items-center gap-2 mb-2">
-                      <span className={`text-[10px] font-mono font-bold px-2 py-0.5 rounded-full border ${selectedProgram.badgeColor}`}>
-                        {selectedProgram.badge}
-                      </span>
-                      <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-white/[0.05] border border-white/10 text-slate-300 font-bold">
-                        FEU DILIMAN CCS
-                      </span>
-                    </div>
-                    <h3 id="program-modal-title" className="font-['Space_Grotesk'] font-bold text-lg sm:text-xl text-white">
-                      {selectedProgram.name}
-                    </h3>
-                    <div className="text-xs font-mono text-[#FFD700] mt-1 font-semibold">
-                      Specialization: {selectedProgram.specialization}
-                    </div>
+              {/* Modal Header */}
+              <div className="flex items-start justify-between gap-4 pb-4 border-b border-white/10 mb-5">
+                <div>
+                  <div className="flex items-center gap-2 mb-2">
+                    <span className={`text-[10px] font-mono font-bold px-2 py-0.5 rounded-full border ${selectedProgram.badgeColor}`}>
+                      {selectedProgram.badge}
+                    </span>
+                    <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-white/[0.05] border border-white/10 text-slate-300 font-bold">
+                      FEU DILIMAN CCS
+                    </span>
                   </div>
+                  <h3 id="program-modal-title" className="font-['Space_Grotesk'] font-bold text-lg sm:text-xl text-white">
+                    {selectedProgram.name}
+                  </h3>
+                  <div className="text-xs font-mono text-[#FFD700] mt-1 font-semibold">
+                    Specialization: {selectedProgram.specialization}
+                  </div>
+                </div>
 
+                <button
+                  onClick={() => {
+                    cyberAudio.playClick();
+                    setSelectedProgram(null);
+                  }}
+                  aria-label="Close details"
+                  className="min-h-[40px] min-w-[40px] rounded-full bg-white/[0.05] hover:bg-white/[0.1] border border-white/10 text-slate-400 hover:text-white flex items-center justify-center transition-colors cursor-pointer shrink-0"
+                >
+                  <X className="w-4 h-4" aria-hidden="true" />
+                </button>
+              </div>
+
+              {/* Modal Body */}
+              <div className="space-y-4 text-xs font-mono text-slate-300">
+                <div className="p-4 rounded-2xl bg-white/[0.02] border border-white/10">
+                  <div className="text-[11px] text-[#FFD700] font-bold uppercase tracking-wider mb-1">
+                    Academic Overview:
+                  </div>
+                  <p className="font-sans text-xs sm:text-sm text-slate-300 font-light leading-relaxed">
+                    {selectedProgram.overview}
+                  </p>
+                </div>
+
+                <div className="p-4 rounded-2xl bg-[#050508] border border-white/10 space-y-2.5">
+                  <div className="text-[#FFD700] font-bold text-xs uppercase tracking-wider">
+                    » INDUSTRY CAREER PATHWAYS:
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    {selectedProgram.careerPathways.map((career, i) => (
+                      <div key={i} className="flex items-center gap-2 text-xs text-slate-200">
+                        <span className="w-1.5 h-1.5 rounded-full bg-[#FFD700]" />
+                        <span>{career}</span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="p-4 rounded-2xl bg-[#0e071c] border border-purple-500/20 space-y-2">
+                  <div className="text-purple-300 font-bold text-xs uppercase tracking-wider">
+                    » PROGRAM FOCUS & PRACTICUM:
+                  </div>
+                  <p className="font-sans text-xs text-slate-300 leading-relaxed font-light">
+                    {selectedProgram.focus}
+                  </p>
+                </div>
+              </div>
+
+              {/* Modal Footer */}
+              <div className="mt-6 pt-4 border-t border-white/10 flex flex-col sm:flex-row items-center justify-between gap-3">
+                <span className="text-[11px] font-mono text-slate-400">
+                  FEU Diliman College of Computer Studies
+                </span>
+                <div className="flex items-center gap-2 w-full sm:w-auto">
                   <button
-                    onClick={() => {
-                      cyberAudio.playClick();
-                      setSelectedProgram(null);
-                    }}
-                    aria-label="Close details"
-                    className="min-h-[40px] min-w-[40px] rounded-full bg-white/[0.05] hover:bg-white/[0.1] border border-white/10 text-slate-400 hover:text-white flex items-center justify-center transition-colors cursor-pointer shrink-0"
+                    onClick={() => setSelectedProgram(null)}
+                    className="flex-1 sm:flex-initial min-h-[44px] px-4 py-2 rounded-xl bg-white/[0.05] hover:bg-white/[0.1] border border-white/10 text-xs font-mono text-slate-300 cursor-pointer"
                   >
-                    <X className="w-4 h-4" aria-hidden="true" />
+                    CLOSE
+                  </button>
+                  <button
+                    onClick={handleApplyClick}
+                    className="flex-1 sm:flex-initial min-h-[44px] px-5 py-2 rounded-xl btn-primary-purple text-xs font-mono font-bold tracking-wider active:scale-[0.98] transition-all flex items-center justify-center gap-1.5 cursor-pointer shadow-lg"
+                  >
+                    <span>JOIN CODX COHORT</span>
+                    <ArrowRight className="w-3.5 h-3.5" aria-hidden="true" />
                   </button>
                 </div>
-
-                {/* Modal Body */}
-                <div className="space-y-4 text-xs font-mono text-slate-300">
-                  <div className="p-4 rounded-2xl bg-white/[0.02] border border-white/10">
-                    <div className="text-[11px] text-[#FFD700] font-bold uppercase tracking-wider mb-1">
-                      Academic Overview:
-                    </div>
-                    <p className="font-sans text-xs sm:text-sm text-slate-300 font-light leading-relaxed">
-                      {selectedProgram.overview}
-                    </p>
-                  </div>
-
-                  <div className="p-4 rounded-2xl bg-[#050508] border border-white/10 space-y-2.5">
-                    <div className="text-[#FFD700] font-bold text-xs uppercase tracking-wider">
-                      » INDUSTRY CAREER PATHWAYS:
-                    </div>
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                      {selectedProgram.careerPathways.map((career, i) => (
-                        <div key={i} className="flex items-center gap-2 text-xs text-slate-200">
-                          <span className="w-1.5 h-1.5 rounded-full bg-[#FFD700]" />
-                          <span>{career}</span>
-                        </div>
-                      ))}
-                    </div>
-                  </div>
-
-                  <div className="p-4 rounded-2xl bg-[#0e071c] border border-purple-500/20 space-y-2">
-                    <div className="text-purple-300 font-bold text-xs uppercase tracking-wider">
-                      » PROGRAM FOCUS & PRACTICUM:
-                    </div>
-                    <p className="font-sans text-xs text-slate-300 leading-relaxed font-light">
-                      {selectedProgram.focus}
-                    </p>
-                  </div>
-                </div>
-
-                {/* Modal Footer */}
-                <div className="mt-6 pt-4 border-t border-white/10 flex flex-col sm:flex-row items-center justify-between gap-3">
-                  <span className="text-[11px] font-mono text-slate-400">
-                    FEU Diliman College of Computer Studies
-                  </span>
-                  <div className="flex items-center gap-2 w-full sm:w-auto">
-                    <button
-                      onClick={() => setSelectedProgram(null)}
-                      className="flex-1 sm:flex-initial min-h-[44px] px-4 py-2 rounded-xl bg-white/[0.05] hover:bg-white/[0.1] border border-white/10 text-xs font-mono text-slate-300 cursor-pointer"
-                    >
-                      CLOSE
-                    </button>
-                    <button
-                      onClick={handleApplyClick}
-                      className="flex-1 sm:flex-initial min-h-[44px] px-5 py-2 rounded-xl btn-primary-purple text-xs font-mono font-bold tracking-wider active:scale-[0.98] transition-all flex items-center justify-center gap-1.5 cursor-pointer shadow-lg"
-                    >
-                      <span>JOIN CODX COHORT</span>
-                      <ArrowRight className="w-3.5 h-3.5" aria-hidden="true" />
-                    </button>
-                  </div>
-                </div>
-              </motion.div>
-            </div>
+              </div>
+            </motion.div>
           )}
-        </AnimatePresence>
+        </ModalPortal>
 
       </div>
     </section>

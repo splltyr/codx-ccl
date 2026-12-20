@@ -3,7 +3,7 @@ rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
 
-    // Only the CODX admin account (Firebase Auth) can change site content
+    // Only the CODX admin account (Firebase Auth) can manage site content and attendance
     function isAdmin() {
       return request.auth != null
         && request.auth.token.email == 'codxadmin@codx-fb513.web.app';
@@ -28,6 +28,37 @@ service cloud.firestore {
     match /codx_committees/{id} {
       allow read: if true;
       allow write: if isAdmin();
+    }
+
+    // Single public version manifest & active event banner config: public read, admin write
+    match /site_config/public_manifest {
+      allow read: if true;
+      allow write: if isAdmin();
+    }
+
+    match /site_config/active_event {
+      allow read: if true;
+      allow write: if isAdmin();
+    }
+
+    // Officer-only admin config (e.g., Google Sheets mirror endpoint & shared secret)
+    match /site_config/admin_settings {
+      allow read, write: if isAdmin();
+    }
+
+    // Optional single-read verification cache doc for verified member/officer badges
+    match /metadata/valid_codes {
+      allow read, write: if isAdmin();
+    }
+
+    // Event check-ins: officer-only read, create, and update (preserving original checkedInAt).
+    // Deletes are explicitly disabled so an accidental tap or bug can never erase check-ins mid-event.
+    match /events/{eventId}/checkins/{studentId} {
+      allow read, create: if isAdmin();
+      allow update: if isAdmin()
+        && (!('checkedInAt' in resource.data)
+          || request.resource.data.checkedInAt == resource.data.checkedInAt);
+      allow delete: if false;
     }
 
     // Membership applications: anyone can submit one, only admin can view or manage them

@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { motion } from 'framer-motion';
 import { 
   Send, 
@@ -8,14 +8,16 @@ import {
   Mail, 
   ShieldCheck, 
   Copy,
-  Check
+  Check,
+  AlertCircle,
+  Loader2
 } from 'lucide-react';
 import { cyberAudio } from '../utils/audioSynth';
 import { firebaseData } from '../services/firebaseService';
 
 const CURRENT_YEAR = new Date().getFullYear();
 
-export default function ContactSection({ onOpenAdmin, onShowToast }) {
+export default function ContactSection({ onShowToast }) {
   const [tracks, setTracks] = useState([]);
   const [formData, setFormData] = useState({
     name: '',
@@ -23,37 +25,45 @@ export default function ContactSection({ onOpenAdmin, onShowToast }) {
     nickname: '',
     discord: '',
     year: 'Freshman (1st Year)',
-    track: 'Committee of Codes and Languages (CCL)',
+    track: 'General Membership',
     interest: '',
     emailPermission: false
   });
 
   const [submittedPass, setSubmittedPass] = useState(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [submitError, setSubmitError] = useState('');
   const [isCopied, setIsCopied] = useState(false);
+  const submitLockRef = useRef(false);
 
-  // get tracks from firebase
+  // get tracks from manifest-gated public fetch (never hardcoded defaults)
   useEffect(() => {
-    const unsub = firebaseData.subscribeTracks((items) => {
-      setTracks(items || []);
-      if (items && items.length > 0 && !formData.track) {
-        setFormData((prev) => ({ ...prev, track: items[0].name }));
+    const unsub = firebaseData.subscribePublicCollection('tracks', (state) => {
+      const items = Array.isArray(state?.items) ? state.items : [];
+      setTracks(items);
+      if (items.length > 0) {
+        setFormData((prev) => {
+          const valid = items.some((t) => t?.name === prev.track);
+          return valid ? prev : { ...prev, track: items[0]?.name || 'General Membership' };
+        });
       }
     });
     return () => {
       if (typeof unsub === 'function') unsub();
     };
-  }, [formData.track]);
+  }, []);
 
   const handleSubmit = async (e) => {
     e.preventDefault();
+    if (submitLockRef.current || isSubmitting) return;
     cyberAudio.playClick();
+    submitLockRef.current = true;
     setIsSubmitting(true);
+    setSubmitError('');
 
     const userNickname = formData.nickname.trim() || formData.discord.trim();
 
     try {
-      // save application
       await firebaseData.submitApplication({
         fullName: formData.name,
         email: formData.email,
@@ -66,12 +76,16 @@ export default function ContactSection({ onOpenAdmin, onShowToast }) {
         sentToEmail: 'codx@feudiliman.edu.ph',
         status: 'pending'
       });
-    } catch (err) {
-      console.warn('Firebase application submission error:', err);
-    }
 
-    const subject = encodeURIComponent(`[CODX Membership Application] - ${formData.name} (${formData.track})`);
-    const emailBody = encodeURIComponent(
+      const passId = 'CODX-' + Math.floor(100000 + Math.random() * 900000);
+      const issuedAt = new Date().toLocaleDateString('en-US', {
+        month: 'short',
+        day: 'numeric',
+        year: 'numeric'
+      });
+
+      const subject = encodeURIComponent(`[CODX Membership Application] - ${formData.name} (${formData.track})`);
+      const emailBody = encodeURIComponent(
 `Dear CODX Council,
 
 I am submitting my student membership application to CODX FEU Diliman.
@@ -87,39 +101,38 @@ Preferred Track: ${formData.track}
 Statement of Interest / Goals:
 ${formData.interest || 'N/A'}
 
-Access Pass ID: ${'CODX-' + Math.floor(100000 + Math.random() * 900000)}
-Application Date: ${new Date().toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })}
+Access Pass ID: ${passId}
+Application Date: ${issuedAt}
 
 I consent and grant permission for my application details to be processed by CODX.`
-    );
-    const mailtoUrl = `mailto:codx@feudiliman.edu.ph?subject=${subject}&body=${emailBody}`;
+      );
+      const mailtoUrl = `mailto:codx@feudiliman.edu.ph?subject=${subject}&body=${emailBody}`;
 
-    const generatedPass = {
-      id: 'CODX-' + Math.floor(100000 + Math.random() * 900000),
-      name: formData.name,
-      email: formData.email,
-      track: formData.track,
-      year: formData.year,
-      nickname: userNickname,
-      discord: userNickname,
-      mailtoUrl: mailtoUrl,
-      timestamp: new Date().toLocaleDateString('en-US', {
-        month: 'short',
-        day: 'numeric',
-        year: 'numeric'
-      })
-    };
+      setSubmittedPass({
+        id: passId,
+        name: formData.name,
+        email: formData.email,
+        track: formData.track,
+        year: formData.year,
+        nickname: userNickname,
+        discord: userNickname,
+        mailtoUrl,
+        timestamp: issuedAt
+      });
+      cyberAudio.playChime(880, 0.4);
+      if (onShowToast) onShowToast('Membership application submitted & opening mail composer!');
 
-    setSubmittedPass(generatedPass);
-    setIsSubmitting(false);
-    cyberAudio.playChime(880, 0.4);
-    if (onShowToast) onShowToast('Membership application submitted & opening mail composer!');
-
-    // Trigger user mail client with prefilled details to codx@feudiliman.edu.ph
-    try {
-      window.location.href = mailtoUrl;
-    } catch (e) {
-      console.warn('Mailto redirect suppressed:', e);
+      try {
+        window.location.href = mailtoUrl;
+      } catch {}
+    } catch (err) {
+      // Keep typed form inputs completely intact on failure and let user Retry cleanly
+      const msg = err?.message || 'Could not submit application. Check your connection and retry.';
+      setSubmitError(msg);
+      if (onShowToast) onShowToast(msg);
+    } finally {
+      submitLockRef.current = false;
+      setIsSubmitting(false);
     }
   };
 
@@ -298,14 +311,27 @@ I consent and grant permission for my application details to be processed by COD
                     </label>
                   </div>
 
+                  {submitError && (
+                    <div role="alert" className="p-3 rounded-xl bg-rose-500/15 border border-rose-500/35 text-rose-200 text-xs font-mono flex items-start gap-2">
+                      <AlertCircle className="w-4 h-4 shrink-0 text-rose-400 mt-0.5" aria-hidden="true" />
+                      <div className="flex-1">
+                        <div>{submitError}</div>
+                      </div>
+                    </div>
+                  )}
+
                   <button
                     type="submit"
                     disabled={isSubmitting}
                     aria-busy={isSubmitting}
                     className="w-full min-h-[46px] py-3 rounded-xl btn-primary-purple font-mono text-xs font-bold tracking-wider transition-all disabled:opacity-50 active:scale-[0.98] flex items-center justify-center gap-2 cursor-pointer"
                   >
-                    <Send className="w-4 h-4 text-white" aria-hidden="true" />
-                    <span>{isSubmitting ? 'SUBMITTING APPLICATION...' : 'SUBMIT APPLICATION'}</span>
+                    {isSubmitting ? (
+                      <Loader2 className="w-4 h-4 text-white animate-spin" aria-hidden="true" />
+                    ) : (
+                      <Send className="w-4 h-4 text-white" aria-hidden="true" />
+                    )}
+                    <span>{isSubmitting ? 'SUBMITTING APPLICATION...' : submitError ? 'RETRY SUBMISSION' : 'SUBMIT APPLICATION'}</span>
                   </button>
                 </form>
               </div>
@@ -458,22 +484,14 @@ I consent and grant permission for my application details to be processed by COD
           </div>
 
           <div className="flex flex-wrap items-center justify-center sm:justify-end gap-5 text-[11px] text-slate-400">
+            <a href="#hero" className="hover:text-white transition-colors">Home</a>
+            <a href="#events" className="hover:text-white transition-colors">Events</a>
             <a href="#about" className="hover:text-white transition-colors">About</a>
             <a href="#tracks" className="hover:text-white transition-colors">Programs</a>
-            <a href="#events" className="hover:text-white transition-colors">Events</a>
-            <a href="#council" className="hover:text-white transition-colors">Officers</a>
+            <a href="#pfp-forge" className="hover:text-white transition-colors">PFP Frame</a>
+            <a href="#council" className="hover:text-white transition-colors">Members</a>
+            <a href="#contact" className="hover:text-white transition-colors">Join</a>
             <a href="/lite/index.html" className="text-[#FFD700] hover:underline transition-colors">Lite Version</a>
-            <button
-              type="button"
-              onClick={() => {
-                cyberAudio.playClick();
-                onOpenAdmin();
-              }}
-              aria-label="Officer Portal Login"
-              className="min-h-[36px] px-3 py-1 rounded-lg bg-white/[0.03] hover:bg-white/[0.08] border border-white/10 hover:border-[#FFD700]/40 text-slate-300 hover:text-[#FFD700] transition-all cursor-pointer"
-            >
-              Officer Login
-            </button>
           </div>
         </div>
       </footer>

@@ -9,40 +9,46 @@ import {
   X,
   FileText,
   Sparkles,
+  RotateCcw,
   Megaphone,
-  BookOpen
+  BookOpen,
+  WifiOff
 } from 'lucide-react';
 import { FacebookIcon } from './BrandIcons';
 import { firebaseData } from '../services/firebaseService';
 import { cyberAudio } from '../utils/audioSynth';
+import ModalPortal from './ModalPortal';
 
 const OFFICIAL_FB_URL = 'https://www.facebook.com/FEUD.CODX';
 
 export default function CommunityEvents() {
-  const [articles, setArticles] = useState([]);
+  const [articlesState, setArticlesState] = useState({
+    items: [],
+    loading: true,
+    isCachedFallback: false,
+    error: null
+  });
   const [selectedCategory, setSelectedCategory] = useState('ALL');
   const [searchQuery, setSearchQuery] = useState('');
   const [activeArticleModal, setActiveArticleModal] = useState(null);
   const [showLiveFbFeed, setShowLiveFbFeed] = useState(false);
+  const [brokenImages, setBrokenImages] = useState({});
 
   useEffect(() => {
-    const handleEsc = (e) => {
-      if (e.key === 'Escape' && activeArticleModal) {
-        setActiveArticleModal(null);
-      }
-    };
-    window.addEventListener('keydown', handleEsc);
-    return () => window.removeEventListener('keydown', handleEsc);
-  }, [activeArticleModal]);
-
-  useEffect(() => {
-    const unsub = firebaseData.subscribeArticles((data) => {
-      setArticles(data || []);
+    const unsub = firebaseData.subscribePublicCollection('articles', (state) => {
+      setArticlesState({
+        items: Array.isArray(state?.items) ? state.items : [],
+        loading: Boolean(state?.loading),
+        isCachedFallback: Boolean(state?.isCachedFallback),
+        error: state?.error || null
+      });
     });
     return () => {
       if (typeof unsub === 'function') unsub();
     };
   }, []);
+
+  const articles = articlesState.items;
 
   const categories = useMemo(() => {
     const baseOrder = ['Announcement', 'Event', 'Facebook Post', 'Article', 'Workshop', 'Hackathon'];
@@ -204,14 +210,14 @@ export default function CommunityEvents() {
           )}
         </AnimatePresence>
 
-        {/* Filter & Search Bar */}
-        <div className="flex flex-col md:flex-row items-center justify-between gap-4 mb-10 max-w-6xl mx-auto">
+        {/* Filter & Search Bar + Cache / Error Status */}
+        <div className="flex flex-col md:flex-row items-center justify-between gap-4 mb-6 max-w-6xl mx-auto">
           <div className="flex flex-wrap items-center justify-center md:justify-start gap-2" role="group" aria-label="Filter articles and events by category">
             {categories.map((cat) => {
               const count =
                 cat === 'ALL'
                   ? articles.length
-                  : articles.filter((a) => (a.category || '').toLowerCase() === cat.toLowerCase()).length;
+                  : articles.filter((a) => String(a?.category || '').toLowerCase() === cat.toLowerCase()).length;
               return (
                 <button
                   key={cat}
@@ -246,8 +252,75 @@ export default function CommunityEvents() {
           </div>
         </div>
 
-        {/* Articles & Events Cards Grid */}
-        {filteredArticles.length === 0 ? (
+        {articlesState.isCachedFallback && (
+          <div className="max-w-6xl mx-auto mb-6 px-4 py-2 rounded-xl bg-amber-500/10 border border-amber-400/35 text-xs font-mono text-amber-200 flex items-center justify-between gap-3">
+            <span className="flex items-center gap-2">
+              <WifiOff className="w-3.5 h-3.5 text-[#FFD700] shrink-0" aria-hidden="true" />
+              <span>Showing cached copy (live server unreachable).</span>
+            </span>
+            <button
+              type="button"
+              onClick={() => firebaseData.loadPublicCollection('articles', { forceRefresh: true })}
+              className="px-2.5 py-1 rounded-lg bg-amber-400/20 hover:bg-amber-400/30 border border-amber-300/40 text-[#FFD700] font-bold cursor-pointer"
+            >
+              Retry
+            </button>
+          </div>
+        )}
+
+        {/* Articles & Events Cards Grid (Sleek Frosted Skeletons -> Error Retry -> Empty State -> Live Cards) */}
+        {articlesState.loading ? (
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6 max-w-6xl mx-auto" aria-busy="true" aria-label="Loading events and articles">
+            {[0, 1, 2].map((idx) => (
+              <div
+                key={idx}
+                className="glass-card rounded-3xl overflow-hidden border border-purple-500/25 h-[430px] flex flex-col justify-between animate-pulse"
+              >
+                <div>
+                  <div className="h-48 bg-purple-950/50 border-b border-white/[0.06]" />
+                  <div className="p-6 space-y-3">
+                    <div className="h-3 w-32 rounded bg-purple-500/25" />
+                    <div className="h-6 w-11/12 rounded-lg bg-white/10" />
+                    <div className="h-4 w-3/4 rounded-lg bg-white/[0.06]" />
+                    <div className="h-14 w-full rounded-xl bg-white/[0.04]" />
+                  </div>
+                </div>
+                <div className="px-6 pb-6 pt-3 border-t border-white/[0.06] flex gap-2">
+                  <div className="h-10 flex-1 rounded-xl bg-purple-900/35" />
+                  <div className="h-10 w-16 rounded-xl bg-white/[0.05]" />
+                </div>
+              </div>
+            ))}
+          </div>
+        ) : articlesState.error && articles.length === 0 ? (
+          <div className="glass-panel max-w-xl mx-auto p-10 rounded-3xl border border-amber-400/35 text-center space-y-3">
+            <WifiOff className="w-8 h-8 text-[#FFD700] mx-auto" aria-hidden="true" />
+            <div className="font-['Space_Grotesk'] font-bold text-white text-lg">
+              Could not load events right now
+            </div>
+            <p className="text-xs font-mono text-slate-300">
+              {articlesState.error}
+            </p>
+            <button
+              type="button"
+              onClick={() => firebaseData.loadPublicCollection('articles', { forceRefresh: true })}
+              className="mt-2 min-h-[42px] px-5 py-2 rounded-xl btn-glass-gold text-xs font-mono font-bold inline-flex items-center gap-2 cursor-pointer"
+            >
+              <RotateCcw className="w-3.5 h-3.5 text-[#FFD700]" aria-hidden="true" />
+              <span>Retry</span>
+            </button>
+          </div>
+        ) : articles.length === 0 ? (
+          <div className="glass-panel max-w-xl mx-auto p-10 rounded-3xl border border-white/10 text-center space-y-3">
+            <FileText className="w-8 h-8 text-[#FFD700] mx-auto opacity-80" aria-hidden="true" />
+            <div className="font-['Space_Grotesk'] font-bold text-white text-lg">
+              No articles or events published yet.
+            </div>
+            <p className="text-xs font-mono text-slate-400">
+              Check back soon or follow @FEUD.CODX for campus announcements.
+            </p>
+          </div>
+        ) : filteredArticles.length === 0 ? (
           <div className="glass-panel max-w-xl mx-auto p-10 rounded-3xl border border-white/10 text-center space-y-3">
             <FileText className="w-8 h-8 text-[#FFD700] mx-auto opacity-80" aria-hidden="true" />
             <div className="font-['Space_Grotesk'] font-bold text-white text-lg">
@@ -259,9 +332,13 @@ export default function CommunityEvents() {
           </div>
         ) : (
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6 max-w-6xl mx-auto">
-            {filteredArticles.map((article, idx) => (
+            {filteredArticles.map((article, idx) => {
+              const safeTitle = article?.title || 'CODX Dispatch';
+              const safeCategory = article?.category || 'Announcement';
+              const hasValidImg = Boolean(article?.imageUrl) && !brokenImages[article.id];
+              return (
               <motion.article
-                key={article.id}
+                key={article.id || idx}
                 initial={{ opacity: 0, y: 15 }}
                 whileInView={{ opacity: 1, y: 0 }}
                 viewport={{ once: true, margin: '-50px' }}
@@ -274,20 +351,21 @@ export default function CommunityEvents() {
                     onClick={() => openArticle(article)}
                     className="relative h-48 overflow-hidden bg-gradient-to-br from-[#1b0933]/90 via-[#0a0414] to-[#040108] border-b border-white/[0.08] flex items-center justify-center cursor-pointer"
                   >
-                    {article.imageUrl ? (
+                    {hasValidImg ? (
                       <img
                         src={article.imageUrl}
-                        alt={article.title}
+                        alt={safeTitle}
                         loading="lazy"
+                        onError={() => setBrokenImages((prev) => ({ ...prev, [article.id]: true }))}
                         className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500"
                       />
                     ) : (
                       <div className="relative z-10 flex flex-col items-center justify-center p-4 text-center">
                         <div className="w-14 h-14 rounded-2xl bg-black/60 border border-[#FFD700]/30 shadow-[0_0_20px_rgba(255,215,0,0.18)] flex items-center justify-center mb-2 group-hover:scale-110 transition-transform">
-                          {getCategoryIcon(article.category)}
+                          {getCategoryIcon(safeCategory)}
                         </div>
                         <span className="text-[10px] font-mono text-[#A1A1AA] uppercase tracking-wider font-semibold">
-                          {article.badge || 'CODX FEU DILIMAN'}
+                          {article?.badge || 'CODX FEU DILIMAN'}
                         </span>
                       </div>
                     )}
@@ -295,9 +373,9 @@ export default function CommunityEvents() {
                     {/* Floating Category & Date Pills */}
                     <div className="absolute top-3 left-3 right-3 flex items-center justify-between gap-2 text-[10px] font-mono z-20">
                       <span className="px-2.5 py-1 rounded-full bg-black/90 backdrop-blur-md border border-[#FFD700]/40 text-[#FFD700] font-bold">
-                        {article.category || 'Announcement'}
+                        {safeCategory}
                       </span>
-                      {article.date && (
+                      {article?.date && (
                         <span className="text-slate-200 px-2.5 py-1 rounded-full bg-black/85 backdrop-blur-md border border-white/10 font-semibold">
                           {article.date}
                         </span>
@@ -392,22 +470,19 @@ export default function CommunityEvents() {
                   )}
                 </div>
               </motion.article>
-            ))}
+              );
+            })}
           </div>
         )}
 
-        {/* Full Article / Event Reading Modal */}
-        {activeArticleModal && (
-          <div
-            className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/85 backdrop-blur-2xl"
-            role="dialog"
-            aria-modal="true"
-            aria-labelledby="article-modal-title"
-            onClick={(e) => {
-              if (e.target === e.currentTarget) setActiveArticleModal(null);
-            }}
-          >
-            <div className="glass-panel max-w-2xl w-full p-6 sm:p-8 rounded-3xl border border-white/15 max-h-[88vh] overflow-y-auto bg-[#0c0618]/95 shadow-2xl">
+        {/* Full Article / Event Reading Modal rendered via document.body Portal */}
+        <ModalPortal
+          isOpen={Boolean(activeArticleModal)}
+          onClose={() => setActiveArticleModal(null)}
+          ariaLabelledBy="article-modal-title"
+        >
+          {activeArticleModal && (
+            <div className="glass-panel max-w-2xl w-full p-6 sm:p-8 rounded-3xl border border-white/15 max-h-[88vh] overflow-y-auto overscroll-contain bg-[#0c0618]/98 shadow-2xl">
               <div className="flex justify-between items-start gap-4 mb-4">
                 <div>
                   <div className="flex flex-wrap items-center gap-2 mb-2">
@@ -515,8 +590,8 @@ export default function CommunityEvents() {
                 </button>
               </div>
             </div>
-          </div>
-        )}
+          )}
+        </ModalPortal>
 
       </div>
     </section>

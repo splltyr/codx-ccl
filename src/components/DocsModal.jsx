@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState } from 'react';
 import { motion } from 'framer-motion';
 import { 
   X, 
@@ -12,32 +12,17 @@ import {
   BookOpen
 } from 'lucide-react';
 import { cyberAudio } from '../utils/audioSynth';
+import ModalPortal from './ModalPortal';
 
 export default function DocsModal({ isOpen, onClose }) {
   const [activeTab, setActiveTab] = useState('overview'); // 'overview' | 'frontend' | 'canvas' | 'audio' | 'backend'
 
-  // esc closes modal
-  useEffect(() => {
-    const handleKeyDown = (e) => {
-      if (e.key === 'Escape' && isOpen) {
-        onClose();
-      }
-    };
-    window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [isOpen, onClose]);
-
-  if (!isOpen) return null;
-
   return (
-    <div 
-      className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-6 bg-black/85 backdrop-blur-xl select-none"
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="docs-modal-title"
-      onClick={(e) => {
-        if (e.target === e.currentTarget) onClose();
-      }}
+    <ModalPortal
+      isOpen={isOpen}
+      onClose={onClose}
+      ariaLabelledBy="docs-modal-title"
+      backdropClassName="select-none"
     >
       <motion.div 
         initial={{ opacity: 0, scale: 0.96, y: 12 }}
@@ -360,6 +345,6 @@ export default function DocsModal({ isOpen, onClose }) {
           </button>
         </div>
       </motion.div>
-    </div>
+    </ModalPortal>
   );
 }

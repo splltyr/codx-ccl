@@ -1,7 +1,10 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, Suspense, lazy } from 'react';
 import { motion, AnimatePresence, useSpring, useMotionValue, useTransform } from 'framer-motion';
-import { Bot, Zap, Minus, X, ChevronUp } from 'lucide-react';
+import { Bot, Zap, Minus, X, ChevronUp, Gamepad2 } from 'lucide-react';
 import { cyberAudio } from '../utils/audioSynth';
+import ErrorBoundary from './ErrorBoundary';
+
+const DextronPong = lazy(() => import('./DextronPong'));
 
 const DEXTRON_QUIPS = [
   "Welcome to CODX: Collective of Digital Xplorers at FEU Diliman! 🚀",
@@ -25,6 +28,7 @@ export default function SkeletalMascot() {
   const [isWaving, setIsWaving] = useState(false);
   const [isBouncing, setIsBouncing] = useState(false);
   const [showSpeech, setShowSpeech] = useState(true);
+  const [isPongOpen, setIsPongOpen] = useState(false);
   const containerRef = useRef(null);
   const waveTimeoutRef = useRef(null);
   const bounceTimeoutRef = useRef(null);
@@ -120,7 +124,7 @@ export default function SkeletalMascot() {
     >
       <AnimatePresence mode="wait">
         {isCollapsed ? (
-          /* Slim Floating Button when collapsed */
+          /* Slim Floating Button when collapsed (clean single pill in corner) */
           <motion.button
             key="collapsed-pill"
             initial={{ opacity: 0, scale: 0.85, y: 10 }}
@@ -150,8 +154,23 @@ export default function SkeletalMascot() {
             transition={{ type: 'spring', stiffness: 320, damping: 26 }}
             className="flex flex-col items-end"
           >
-            {/* Floating Speech Bubble anchored above Dextron */}
-            {showSpeech && (
+            {/* Lazy-mounted Dextron Pong minigame (unmounts cleanly when closed & isolated in ErrorBoundary) */}
+            {isPongOpen && (
+              <ErrorBoundary sectionName="Dextron Pong" compact onRetry={() => setIsPongOpen(true)}>
+                <Suspense
+                  fallback={
+                    <div className="w-[262px] h-[212px] p-4 rounded-2xl bg-[#0e071c]/95 border border-[#FFD700]/35 mb-2.5 flex items-center justify-center text-xs font-mono text-slate-300">
+                      Loading Pong...
+                    </div>
+                  }
+                >
+                  <DextronPong onClose={() => setIsPongOpen(false)} />
+                </Suspense>
+              </ErrorBoundary>
+            )}
+
+            {/* Floating Speech Bubble anchored above Dextron (hidden while playing Pong so screen stays tidy) */}
+            {showSpeech && !isPongOpen && (
               <motion.div
                 key={`bubble-${currentQuipIndex}-${clickCount}`}
                 initial={{ opacity: 0, y: 10, scale: 0.94 }}
@@ -167,9 +186,20 @@ export default function SkeletalMascot() {
                   </div>
 
                   <div className="flex items-center gap-1">
-                    <span className="text-[9px] font-mono px-1.5 py-0.2 rounded bg-emerald-500/20 text-emerald-400 border border-emerald-500/30">
-                      ACTIVE
-                    </span>
+                    {/* Subtle Pong toggle inside Dextron's tip card */}
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        cyberAudio.playClick();
+                        setIsPongOpen(true);
+                      }}
+                      title="Play Dextron Pong"
+                      aria-label="Play Dextron Pong"
+                      className="p-1 rounded-md text-[#FFD700]/80 hover:text-[#FFD700] hover:bg-purple-500/20 transition-colors cursor-pointer"
+                    >
+                      <Gamepad2 className="w-3.5 h-3.5" aria-hidden="true" />
+                    </button>
                     {/* Minimize toggle button */}
                     <button
                       onClick={handleToggleCollapse}
@@ -212,18 +242,34 @@ export default function SkeletalMascot() {
               </motion.div>
             )}
 
-            {/* Mascot Rig Container with Quick Collapse Tooltip */}
+            {/* Mascot Rig Container with Hover Controls */}
             <div className="relative group/mascot flex items-end">
-              {/* Mascot Floating Minimize Button on Hover */}
-              <button
-                onClick={handleToggleCollapse}
-                title="Collapse Dextron"
-                aria-label="Collapse Dextron"
-                className="absolute -top-2 left-0 z-30 px-2 py-0.5 rounded-full bg-[#0a0414]/90 border border-white/20 text-[10px] font-mono text-slate-300 hover:text-[#FFD700] hover:border-[#FFD700]/50 shadow-md backdrop-blur-md opacity-70 group-hover/mascot:opacity-100 transition-opacity flex items-center gap-1 cursor-pointer"
-              >
-                <Minus className="w-2.5 h-2.5" />
-                <span>hide</span>
-              </button>
+              <div className="absolute -top-2 left-0 z-30 flex items-center gap-1 opacity-75 group-hover/mascot:opacity-100 transition-opacity">
+                <button
+                  onClick={handleToggleCollapse}
+                  title="Collapse Dextron"
+                  aria-label="Collapse Dextron"
+                  className="px-2 py-0.5 rounded-full bg-[#0a0414]/90 border border-white/20 text-[10px] font-mono text-slate-300 hover:text-[#FFD700] hover:border-[#FFD700]/50 shadow-md backdrop-blur-md flex items-center gap-1 cursor-pointer"
+                >
+                  <Minus className="w-2.5 h-2.5" />
+                  <span>hide</span>
+                </button>
+                {(!showSpeech || isPongOpen) && (
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      cyberAudio.playClick();
+                      setIsPongOpen((prev) => !prev);
+                    }}
+                    title={isPongOpen ? 'Close Dextron Pong' : 'Play Dextron Pong'}
+                    aria-label={isPongOpen ? 'Close Dextron Pong' : 'Play Dextron Pong'}
+                    className="p-1 rounded-full bg-[#0a0414]/90 border border-[#FFD700]/40 text-[#FFD700] hover:bg-[#1a0b36] shadow-md backdrop-blur-md cursor-pointer"
+                  >
+                    <Gamepad2 className="w-3 h-3" aria-hidden="true" />
+                  </button>
+                )}
+              </div>
 
               <motion.div 
                 onClick={handleMascotClick}
