@@ -3,10 +3,14 @@ rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
 
-    // Only the CODX admin account (Firebase Auth) can manage site content and attendance
+    // Only the CODX admin account (Firebase Auth) can manage site content and attendance.
+    // UID-first check with email fallback; does not require email_verified (no inbox).
     function isAdmin() {
       return request.auth != null
-        && request.auth.token.email == 'codxadmin@codx-fb513.web.app';
+        && (
+          request.auth.uid == 'NvFkQjnn7MPEJT5rXUjUvpF9Fhb2'
+          || ('email' in request.auth.token && request.auth.token.email == 'codxadmin@codx-fb513.web.app')
+        );
     }
 
     // Public website content: anyone can read, only admin can write
@@ -61,9 +65,11 @@ service cloud.firestore {
       allow read, write: if isAdmin();
     }
 
-    // Multi-event metadata documents managed by authenticated officers in /admin
+    // Multi-event metadata documents managed by authenticated officers in /admin.
+    // Enforce two-step deletion server-side: only archived events can be deleted.
     match /events/{eventId} {
-      allow read, create, update, delete: if isAdmin();
+      allow read, create, update: if isAdmin();
+      allow delete: if isAdmin() && resource.data.status == 'archived';
     }
 
     // Event check-ins: officer-only read, create, and update (preserving original checkedInAt).
@@ -76,15 +82,11 @@ service cloud.firestore {
       allow delete: if false;
     }
 
-    // Membership applications: anyone can submit one, only admin can view or manage them
+    // Legacy membership applications archive: public creation and client deletion disabled
     match /applications/{id} {
-      allow create: if request.resource.data.fullName is string
-        && request.resource.data.fullName.size() > 0
-        && request.resource.data.fullName.size() < 200
-        && request.resource.data.email is string
-        && request.resource.data.email.size() < 200
-        && request.resource.data.status == 'pending';
-      allow read, update, delete: if isAdmin();
+      allow create: if false;
+      allow read, update: if isAdmin();
+      allow delete: if false;
     }
 
     match /{document=**} {

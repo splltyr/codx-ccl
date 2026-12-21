@@ -30,7 +30,11 @@ export default class ErrorBoundary extends React.Component {
 
   handleResetStorage = () => {
     try {
+      const preservedWal = localStorage.getItem('codx_checkin_wal_v1');
+      const preservedPass = localStorage.getItem('codx_saved_event_pass_v2');
       localStorage.clear();
+      if (preservedWal !== null) localStorage.setItem('codx_checkin_wal_v1', preservedWal);
+      if (preservedPass !== null) localStorage.setItem('codx_saved_event_pass_v2', preservedPass);
       sessionStorage.clear();
     } catch {}
     window.location.reload();

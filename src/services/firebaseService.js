@@ -10,11 +10,12 @@ import {
   onSnapshot,
   getDoc,
   getDocFromServer,
-  getDocs,
   getDocsFromServer,
   setDoc,
   deleteDoc,
+  deleteField,
   doc,
+  enableNetwork,
   serverTimestamp,
   waitForPendingWrites
 } from 'firebase/firestore';
@@ -24,11 +25,12 @@ import {
   signOut,
   onAuthStateChanged,
   setPersistence,
-  browserSessionPersistence
+  browserLocalPersistence
 } from 'firebase/auth';
 import { readFramesFromIdb, writeFramesToIdb } from '../utils/frameCacheIdb';
 
-const ADMIN_EMAIL = 'codxadmin@codx-fb513.web.app';
+export const ADMIN_EMAIL = 'codxadmin@codx-fb513.web.app';
+export const ADMIN_UID = 'NvFkQjnn7MPEJT5rXUjUvpF9Fhb2';
 const CACHE_SCHEMA_VERSION = 3;
 const NETWORK_TIMEOUT_MS = 8500;
 
@@ -116,6 +118,32 @@ function withTimeout(promise, ms = NETWORK_TIMEOUT_MS, label = 'Network request'
   });
 }
 
+const LEGACY_STATIC_ASSET_MAP = {
+  '/assets/codx banner.png': '/assets/codx-banner.webp',
+  '/assets/codx%20banner.png': '/assets/codx-banner.webp',
+  '/assets/codx main.png': '/assets/codx-main.webp',
+  '/assets/codx%20main.png': '/assets/codx-main.webp',
+  '/assets/codx plain.png': '/assets/CODX.png',
+  '/assets/codx%20plain.png': '/assets/CODX.png',
+  '/assets/mascot-default.png': '/assets/mascot-default.webp',
+  '/lite/src/assets/background.jpg': '/lite/src/assets/background.webp'
+};
+
+function normalizeLegacyAssetUrl(url) {
+  if (typeof url !== 'string' || !url.startsWith('/')) return url;
+  const mapped = LEGACY_STATIC_ASSET_MAP[url.trim().toLowerCase()];
+  return mapped || url;
+}
+
+function normalizeDocMediaUrls(item) {
+  if (!item || typeof item !== 'object') return item;
+  const next = { ...item };
+  if (typeof next.imageUrl === 'string') next.imageUrl = normalizeLegacyAssetUrl(next.imageUrl);
+  if (typeof next.avatar === 'string') next.avatar = normalizeLegacyAssetUrl(next.avatar);
+  if (typeof next.overlayUrl === 'string') next.overlayUrl = normalizeLegacyAssetUrl(next.overlayUrl);
+  return next;
+}
+
 function normalizeTimestamp(ts) {
   if (!ts) return '';
   if (typeof ts.toDate === 'function') {
@@ -160,6 +188,9 @@ class FirebaseDataService {
     this._manifestPromise = null;
     this._collectionPromises = {};
     this._memCache = {};
+    this._authReadyPromise = Promise.resolve();
+    this._isSigningOut = false;
+    this._lastPermRecoveryAt = 0;
     this.init();
   }
 
@@ -174,23 +205,125 @@ class FirebaseDataService {
         } else {
           this.app = getApp();
         }
+        this.auth = getAuth(this.app);
+        // Cross-tab persistence so /admin tabs and reloads share the authenticated officer session
+        this._authReadyPromise = setPersistence(this.auth, browserLocalPersistence)
+          .catch(() => { })
+          .then(() => (typeof this.auth.authStateReady === 'function' ? this.auth.authStateReady() : Promise.resolve()))
+          .catch(() => { });
+        const isAdminRoute =
+          typeof window !== 'undefined' && /^\/admin(?:\/|$)/.test(window.location.pathname || '');
         try {
-          this.db = initializeFirestore(this.app, {
-            experimentalAutoDetectLongPolling: true,
-            localCache: persistentLocalCache({
-              tabManager: persistentMultipleTabManager()
-            })
-          });
+          if (isAdminRoute) {
+            this.db = initializeFirestore(this.app, {
+              experimentalAutoDetectLongPolling: true,
+              localCache: persistentLocalCache({
+                tabManager: persistentMultipleTabManager()
+              })
+            });
+          } else {
+            // Keep public / and /lite routes on memory cache so unauthenticated tabs
+            // never acquire or hijack /admin's IndexedDB Primary Network Lease.
+            this.db = initializeFirestore(this.app, {
+              experimentalAutoDetectLongPolling: true
+            });
+          }
         } catch {
           this.db = getFirestore(this.app);
         }
-        this.auth = getAuth(this.app);
-        setPersistence(this.auth, browserSessionPersistence).catch(() => { });
         this.isFirebaseReady = true;
       } catch (err) {
         console.warn('[CODX Firebase] Cloud initialization fallback:', err);
         this.isFirebaseReady = false;
       }
+    }
+  }
+
+  isAuthorizedAdminUser(user) {
+    if (!user) return false;
+    if (user.uid === ADMIN_UID) return true;
+    if (!user.email) return false;
+    return String(user.email).trim().toLowerCase() === ADMIN_EMAIL;
+  }
+
+  isAuthorizedAdmin() {
+    return this.isAuthorizedAdminUser(this.auth?.currentUser);
+  }
+
+  async ensureVerifiedAdminToken({ forceRefresh = false } = {}) {
+    if (this._isSigningOut) {
+      const err = new Error('Signing out...');
+      err.code = 'signing-out';
+      throw err;
+    }
+    await this._authReadyPromise;
+    if (this._isSigningOut) {
+      const err = new Error('Signing out...');
+      err.code = 'signing-out';
+      throw err;
+    }
+    const user = this.auth?.currentUser;
+    if (!this.isFirebaseReady || !this.db || !this.isAuthorizedAdminUser(user)) {
+      const err = new Error('Officer authentication required.');
+      err.code = 'unauthenticated';
+      throw err;
+    }
+    await user.getIdToken(Boolean(forceRefresh));
+    return user;
+  }
+
+  async buildSafeAuthDiagnostics({ path = 'unknown', operation = 'read', error = null } = {}) {
+    const user = this.auth?.currentUser || null;
+    let claims = null;
+    if (user) {
+      try {
+        const res = await user.getIdTokenResult();
+        claims = res?.claims || null;
+      } catch { }
+    }
+    return {
+      path: String(path || 'unknown'),
+      operation: String(operation || 'read'),
+      code: String(error?.code || 'unknown'),
+      message: String(error?.message || 'Permission or sync error'),
+      uid: user?.uid || 'null',
+      claimEmail: String(claims?.email ?? user?.email ?? 'null'),
+      emailVerified: Boolean(claims?.email_verified ?? user?.emailVerified ?? false),
+      projectId: String(this.app?.options?.projectId || 'unknown'),
+      timestamp: new Date().toISOString()
+    };
+  }
+
+  async probeRecoverPermissionDenied({ path = 'unknown', operation = 'read', error = null } = {}) {
+    if (this._isSigningOut || !this.isAuthorizedAdmin()) {
+      return {
+        recovered: false,
+        diagnostics: await this.buildSafeAuthDiagnostics({ path, operation, error })
+      };
+    }
+    if (Date.now() - this._lastPermRecoveryAt < 8000) {
+      return {
+        recovered: false,
+        diagnostics: await this.buildSafeAuthDiagnostics({ path, operation, error })
+      };
+    }
+    this._lastPermRecoveryAt = Date.now();
+    try {
+      await this.ensureVerifiedAdminToken({ forceRefresh: true });
+      try {
+        await withTimeout(enableNetwork(this.db), 3000, 'Enable network');
+      } catch { }
+      await withTimeout(
+        getDocFromServer(doc(this.db, 'site_config', 'checkin_options')),
+        6000,
+        'Permission probe'
+      );
+      return { recovered: true, diagnostics: null };
+    } catch (probeErr) {
+      return {
+        recovered: false,
+        diagnostics: await this.buildSafeAuthDiagnostics({ path, operation, error: probeErr || error })
+      };
     }
   }
 
@@ -459,7 +592,7 @@ class FirebaseDataService {
         if (!manifest.ok) {
           if (cached && Array.isArray(cached.items)) {
             this._publicState[colKey] = {
-              items: cached.items,
+              items: cached.items.map(normalizeDocMediaUrls),
               loading: false,
               isCachedFallback: true,
               error: null,
@@ -490,7 +623,7 @@ class FirebaseDataService {
           Array.isArray(cached.items)
         ) {
           this._publicState[colKey] = {
-            items: cached.items,
+            items: cached.items.map(normalizeDocMediaUrls),
             loading: false,
             isCachedFallback: false,
             error: null,
@@ -509,11 +642,13 @@ class FirebaseDataService {
         );
 
         const items = this._sortDocs(
-          snap.docs.map((d) => ({
-            ...d.data(),
-            id: d.id,
-            createdAt: normalizeTimestamp(d.data()?.createdAt)
-          }))
+          snap.docs.map((d) =>
+            normalizeDocMediaUrls({
+              ...d.data(),
+              id: d.id,
+              createdAt: normalizeTimestamp(d.data()?.createdAt)
+            })
+          )
         );
 
         const written = await this._writeCollectionCache(colKey, meta.storageKey, {
@@ -535,7 +670,7 @@ class FirebaseDataService {
         const cached = await this._readCollectionCache(colKey, meta.storageKey);
         if (cached && Array.isArray(cached.items)) {
           this._publicState[colKey] = {
-            items: cached.items,
+            items: cached.items.map(normalizeDocMediaUrls),
             loading: false,
             isCachedFallback: true,
             error: null,
@@ -763,57 +898,107 @@ class FirebaseDataService {
   }
 
   // Admin-only real-time listener (public pages use one-time version-gated reads via subscribePublicCollection)
-  _subscribeAdminCollection(listenerKey, colName, storageKey, callback) {
+  _subscribeAdminCollection(listenerKey, colName, storageKey, callback, onError) {
     this.listeners[listenerKey].push(callback);
     let firestoreUnsub = null;
+    let disposed = false;
+    let retriedOnce = false;
 
     const detach = () => {
       if (typeof firestoreUnsub === 'function') firestoreUnsub();
       firestoreUnsub = null;
     };
 
-    const attach = () => {
-      if (!this.isFirebaseReady || !this.db || !this.auth?.currentUser) {
-        callback([]);
+    const attach = async () => {
+      try {
+        await this.ensureVerifiedAdminToken();
+      } catch {
+        if (!disposed) callback([]);
         return;
       }
+      if (disposed || this._isSigningOut) return;
       try {
         const colRef = collection(this.db, colName);
         firestoreUnsub = onSnapshot(
           colRef,
           (snap) => {
+            if (disposed) return;
             const items = this._sortDocs(
-              snap.docs.map((d) => ({
-                ...d.data(),
-                id: d.id,
-                createdAt: normalizeTimestamp(d.data()?.createdAt)
-              }))
+              snap.docs.map((d) =>
+                normalizeDocMediaUrls({
+                  ...d.data(),
+                  id: d.id,
+                  createdAt: normalizeTimestamp(d.data()?.createdAt)
+                })
+              )
             );
             this._safeSetLocalAdminList(storageKey, items);
             callback(items);
           },
-          (err) => {
+          async (err) => {
+            if (disposed || this._isSigningOut) return;
             console.warn(`${colName} admin snapshot error:`, err);
-            callback(this._safeGetLocalAdminList(storageKey));
+            const isPerm = err && (err.code === 'permission-denied' || err.code === 'unauthenticated');
+            if (isPerm && !retriedOnce) {
+              retriedOnce = true;
+              const probe = await this.probeRecoverPermissionDenied({
+                path: colName,
+                operation: 'onSnapshot (collection)',
+                error: err
+              });
+              if (disposed || this._isSigningOut) return;
+              if (probe.recovered) {
+                detach();
+                attach();
+                return;
+              }
+              if (onError) onError(err, probe.diagnostics);
+              callback([]);
+              return;
+            }
+            const diag = await this.buildSafeAuthDiagnostics({
+              path: colName,
+              operation: 'onSnapshot (collection)',
+              error: err
+            });
+            if (disposed || this._isSigningOut) return;
+            if (onError) onError(err, diag);
+            if (isPerm) {
+              callback([]);
+            } else {
+              callback(this._safeGetLocalAdminList(storageKey));
+            }
           }
         );
       } catch (e) {
+        if (disposed || this._isSigningOut) return;
         console.warn(`${colName} snapshot attach fallback:`, e);
+        const diag = await this.buildSafeAuthDiagnostics({
+          path: colName,
+          operation: 'onSnapshot attach',
+          error: e
+        });
+        if (onError) onError(e, diag);
         callback([]);
       }
     };
 
     let authUnsub = null;
     if (this.auth) {
-      authUnsub = onAuthStateChanged(this.auth, () => {
-        detach();
-        attach();
+      this._authReadyPromise.then(() => {
+        if (disposed) return;
+        authUnsub = onAuthStateChanged(this.auth, () => {
+          retriedOnce = false;
+          detach();
+          attach();
+        });
       });
     } else {
       callback([]);
     }
 
     return () => {
+      disposed = true;
       detach();
       if (typeof authUnsub === 'function') authUnsub();
       this.listeners[listenerKey] = this.listeners[listenerKey].filter((cb) => cb !== callback);
@@ -849,7 +1034,7 @@ class FirebaseDataService {
 
     if (this.isFirebaseReady && this.db) {
       try {
-        await setDoc(doc(this.db, 'frames', newFrame.id), newFrame);
+        await setDoc(doc(this.db, 'frames', newFrame.id), newFrame, { merge: true });
         await this._bumpManifest({ framesVersion: Date.now() });
       } catch (err) {
         this._reportSyncError('Add frame', err);
@@ -944,7 +1129,7 @@ class FirebaseDataService {
         await setDoc(doc(this.db, 'codx_articles', newArt.id), {
           ...newArt,
           createdAt: serverTimestamp()
-        });
+        }, { merge: true });
         if (!skipBump) await this._bumpManifest({ articlesVersion: Date.now() });
       } catch (err) {
         this._reportSyncError('Add article', err);
@@ -1176,7 +1361,7 @@ class FirebaseDataService {
     });
     if (this.isFirebaseReady && this.db) {
       try {
-        await setDoc(doc(this.db, 'codx_officers', newMember.id), newMember);
+        await setDoc(doc(this.db, 'codx_officers', newMember.id), newMember, { merge: true });
         await this._bumpManifest({ officersVersion: Date.now() });
       } catch (err) {
         this._reportSyncError('Add member', err);
@@ -1250,7 +1435,7 @@ class FirebaseDataService {
     });
     if (this.isFirebaseReady && this.db) {
       try {
-        await setDoc(doc(this.db, 'codx_committees', newTrack.id), newTrack);
+        await setDoc(doc(this.db, 'codx_committees', newTrack.id), newTrack, { merge: true });
         await this._bumpManifest({ committeesVersion: Date.now() });
       } catch (err) {
         this._reportSyncError('Add committee track', err);
@@ -1299,8 +1484,8 @@ class FirebaseDataService {
   }
 
   // --- MEMBERSHIP APPLICATIONS ---
-  subscribeApplications(callback) {
-    return this._subscribeAdminCollection('applications', 'applications', STORAGE_KEYS.APPLICATIONS, callback);
+  subscribeApplications(callback, onError) {
+    return this._subscribeAdminCollection('applications', 'applications', STORAGE_KEYS.APPLICATIONS, callback, onError);
   }
 
   getLocalApplications() {
@@ -1361,20 +1546,8 @@ class FirebaseDataService {
     return true;
   }
 
-  async deleteApplication(id) {
-    if (this.isFirebaseReady && this.db) {
-      try {
-        await deleteDoc(doc(this.db, 'applications', id));
-      } catch (err) {
-        this._reportSyncError('Delete application', err);
-        throw err;
-      }
-    }
-    const current = this.getLocalApplications();
-    const updated = current.filter((a) => a.id !== id);
-    this._safeSetLocalAdminList(STORAGE_KEYS.APPLICATIONS, updated);
-    this.listeners.applications.forEach((cb) => cb(updated));
-    return true;
+  async deleteApplication() {
+    throw new Error('Deleting legacy application records is disabled to protect archive history. Use Archive instead.');
   }
 
   // --- ADMIN ACTIVE EVENT BANNER & PUBLIC MANIFEST SYNC ---
@@ -1394,7 +1567,7 @@ class FirebaseDataService {
     };
 
     const attach = () => {
-      if (!this.isFirebaseReady || !this.db || !this.auth?.currentUser) return;
+      if (!this.isFirebaseReady || !this.db || !this.isAuthorizedAdmin()) return;
       try {
         const ref = doc(this.db, 'site_config', 'active_event');
         firestoreUnsub = onSnapshot(
@@ -1482,8 +1655,10 @@ class FirebaseDataService {
   }
 
   async fetchEventsAndActiveBannerFromServer() {
-    if (!this.isFirebaseReady || !this.db || !this.auth?.currentUser) {
-      return { events: this.getLocalEventsList(), activeEvent: this.getLocalActiveEvent(), fromCache: true };
+    try {
+      await this.ensureVerifiedAdminToken();
+    } catch {
+      return { events: [], activeEvent: this.getLocalActiveEvent(), fromCache: true };
     }
 
     let liveBanner = this.getLocalActiveEvent();
@@ -1512,14 +1687,13 @@ class FirebaseDataService {
       }
     }
 
-    let events = [];
-    try {
+    const loadEventsSnap = async () => {
       const snap = await withTimeout(
         getDocsFromServer(collection(this.db, 'events')),
         NETWORK_TIMEOUT_MS,
         'Loading events list'
       );
-      events = snap.docs.map((d) => {
+      let loaded = snap.docs.map((d) => {
         const data = d.data() || {};
         return {
           ...data,
@@ -1533,7 +1707,7 @@ class FirebaseDataService {
       // Legacy migration: if an active_event doc exists (or cached legacy slug exists) and has no events/{eventId} doc yet,
       // create it cleanly so past check-ins under that slug are never orphaned.
       const candidateSlug = bannerSnapExists ? liveBanner.id : '';
-      if (candidateSlug && !events.some((ev) => ev.id === candidateSlug)) {
+      if (candidateSlug && !loaded.some((ev) => ev.id === candidateSlug)) {
         const migrated = {
           id: candidateSlug,
           title: liveBanner.title || 'CODX Campus Event',
@@ -1549,37 +1723,86 @@ class FirebaseDataService {
             { ...migrated, createdAt: serverTimestamp(), updatedAt: serverTimestamp() },
             { merge: true }
           );
-          events.unshift(migrated);
+          loaded.unshift(migrated);
         } catch {
-          events.unshift(migrated);
+          loaded.unshift(migrated);
         }
       }
 
-      events.sort((a, b) => String(b.updatedAt || b.createdAt || '').localeCompare(String(a.updatedAt || a.createdAt || '')));
-      this._writeVersionedCache(STORAGE_KEYS.EVENTS_LIST, { items: events });
+      loaded.sort((a, b) => String(b.updatedAt || b.createdAt || '').localeCompare(String(a.updatedAt || a.createdAt || '')));
+      this._writeVersionedCache(STORAGE_KEYS.EVENTS_LIST, { items: loaded });
+      return loaded;
+    };
+
+    try {
+      const events = await loadEventsSnap();
       return { events, activeEvent: liveBanner, fromCache: false };
     } catch (err) {
+      if (err && (err.code === 'permission-denied' || err.code === 'unauthenticated')) {
+        const probe = await this.probeRecoverPermissionDenied({
+          path: 'events',
+          operation: 'getDocsFromServer (list)',
+          error: err
+        });
+        if (probe.recovered) {
+          try {
+            const events = await loadEventsSnap();
+            return { events, activeEvent: liveBanner, fromCache: false };
+          } catch (retryErr) {
+            retryErr.diagnostics = await this.buildSafeAuthDiagnostics({
+              path: 'events',
+              operation: 'getDocsFromServer (list retry)',
+              error: retryErr
+            });
+            return {
+              events: this.getLocalEventsList(),
+              activeEvent: liveBanner,
+              fromCache: true,
+              error: retryErr,
+              diagnostics: retryErr.diagnostics
+            };
+          }
+        }
+        err.diagnostics = probe.diagnostics;
+        return {
+          events: this.getLocalEventsList(),
+          activeEvent: liveBanner,
+          fromCache: true,
+          error: err,
+          diagnostics: probe.diagnostics
+        };
+      }
+      const diag = await this.buildSafeAuthDiagnostics({
+        path: 'events',
+        operation: 'getDocsFromServer (list)',
+        error: err
+      });
+      err.diagnostics = diag;
       return {
         events: this.getLocalEventsList(),
         activeEvent: liveBanner,
         fromCache: true,
-        error: err
+        error: err,
+        diagnostics: diag
       };
     }
   }
 
   async saveEventMetadata(eventData, originalId = '') {
-    if (!this.isFirebaseReady || !this.db || !this.auth?.currentUser) {
+    await this._authReadyPromise;
+    if (!this.isFirebaseReady || !this.db || !this.isAuthorizedAdmin()) {
       throw new Error('Admin authentication required.');
     }
-    const cleanId = this.sanitizeEventSlug(eventData.id, eventData.title);
+    const cleanId = originalId
+      ? this.sanitizeEventSlug(originalId)
+      : this.sanitizeEventSlug(eventData.id, eventData.title);
     const cleanTitle = String(eventData.title || '').trim().slice(0, 120);
     if (!cleanTitle) {
       throw new Error('Event title is required.');
     }
 
     const existingList = this.getLocalEventsList();
-    const prev = existingList.find((x) => x.id === cleanId) || existingList.find((x) => x.id === originalId);
+    const prev = existingList.find((x) => x.id === cleanId);
     const status = eventData.status === 'archived' ? 'archived' : 'active';
     const nowIso = new Date().toISOString();
 
@@ -1603,7 +1826,7 @@ class FirebaseDataService {
 
     // Keep live banner synchronized if this event is currently live
     const curBanner = this.getLocalActiveEvent();
-    if (curBanner?.active && (curBanner.id === cleanId || (originalId && curBanner.id === originalId))) {
+    if (curBanner?.active && curBanner.id === cleanId) {
       await this.saveActiveEvent({
         ...payload,
         active: status !== 'archived'
@@ -1611,6 +1834,7 @@ class FirebaseDataService {
     }
 
     const updatedItem = {
+      ...(prev || {}),
       ...payload,
       createdAt: prev?.createdAt || nowIso,
       updatedAt: nowIso
@@ -1634,16 +1858,27 @@ class FirebaseDataService {
     return saved;
   }
 
-  async setEventArchiveStatus(eventObj, nextStatus) {
-    if (!this.isFirebaseReady || !this.db || !this.auth?.currentUser || !eventObj?.id) {
+  async setEventArchiveStatus(eventObj, nextStatus, { viaDelete = false } = {}) {
+    await this._authReadyPromise;
+    if (!this.isFirebaseReady || !this.db || !this.isAuthorizedAdmin() || !eventObj?.id) {
       throw new Error('Admin authentication required.');
     }
     const status = nextStatus === 'archived' ? 'archived' : 'active';
-    await setDoc(
-      doc(this.db, 'events', eventObj.id),
-      { status, updatedAt: serverTimestamp() },
-      { merge: true }
-    );
+    const patch = status === 'archived'
+      ? {
+          status: 'archived',
+          archivedAt: serverTimestamp(),
+          archivedViaDelete: Boolean(viaDelete),
+          updatedAt: serverTimestamp()
+        }
+      : {
+          status: 'active',
+          archivedAt: deleteField(),
+          archivedViaDelete: deleteField(),
+          updatedAt: serverTimestamp()
+        };
+
+    await setDoc(doc(this.db, 'events', eventObj.id), patch, { merge: true });
 
     const curBanner = this.getLocalActiveEvent();
     if (status === 'archived' && curBanner?.id === eventObj.id && curBanner?.active) {
@@ -1653,17 +1888,42 @@ class FirebaseDataService {
       });
     }
 
-    const nextList = this.getLocalEventsList().map((ev) =>
-      ev.id === eventObj.id ? { ...ev, status, updatedAt: new Date().toISOString() } : ev
-    );
+    const nowIso = new Date().toISOString();
+    const nextList = this.getLocalEventsList().map((ev) => {
+      if (ev.id !== eventObj.id) return ev;
+      if (status === 'archived') {
+        return {
+          ...ev,
+          status: 'archived',
+          archivedAt: nowIso,
+          archivedViaDelete: Boolean(viaDelete),
+          updatedAt: nowIso
+        };
+      }
+      const restored = { ...ev, status: 'active', updatedAt: nowIso };
+      delete restored.archivedAt;
+      delete restored.archivedViaDelete;
+      return restored;
+    });
     this._writeVersionedCache(STORAGE_KEYS.EVENTS_LIST, { items: nextList });
     return nextList;
   }
 
   async deleteEventMetadata(eventId) {
-    if (!this.isFirebaseReady || !this.db || !this.auth?.currentUser || !eventId) {
+    await this._authReadyPromise;
+    if (!this.isFirebaseReady || !this.db || !this.isAuthorizedAdmin() || !eventId) {
       throw new Error('Admin authentication required.');
     }
+    // Server-side guard check before attempting deleteDoc (firestore.rules enforces this too)
+    const snap = await withTimeout(
+      getDocFromServer(doc(this.db, 'events', eventId)),
+      NETWORK_TIMEOUT_MS,
+      'Verifying event status'
+    );
+    if (snap.exists() && snap.data()?.status !== 'archived') {
+      throw new Error('Event must be moved to Archived before it can be permanently deleted.');
+    }
+
     const curBanner = this.getLocalActiveEvent();
     if (curBanner?.id === eventId && curBanner?.active) {
       await this.saveActiveEvent({
@@ -1694,7 +1954,11 @@ class FirebaseDataService {
 
   async fetchCheckInOptions() {
     const fallback = this.getLocalCheckInOptions();
-    if (!this.isFirebaseReady || !this.db || !this.auth?.currentUser) return fallback;
+    try {
+      await this.ensureVerifiedAdminToken();
+    } catch {
+      return fallback;
+    }
     try {
       const snap = await withTimeout(
         getDocFromServer(doc(this.db, 'site_config', 'checkin_options')),
@@ -1743,9 +2007,10 @@ class FirebaseDataService {
   }
 
   async fetchEventCheckInsFromServer(eventId) {
-    if (!this.isFirebaseReady || !this.db || !this.auth?.currentUser || !eventId) {
+    if (!eventId) {
       throw new Error('Admin authentication required.');
     }
+    await this.ensureVerifiedAdminToken();
     const safeEventId = String(eventId).trim().replace(/[^A-Za-z0-9_-]/g, '-');
     if (!safeEventId) return { items: [], syncedAt: Date.now() };
 
@@ -1859,7 +2124,11 @@ class FirebaseDataService {
 
   async fetchSheetsMirrorConfig() {
     const localCfg = this.getSheetsMirrorConfig();
-    if (!this.isFirebaseReady || !this.db || !this.auth?.currentUser) return localCfg;
+    try {
+      await this.ensureVerifiedAdminToken();
+    } catch {
+      return localCfg;
+    }
     try {
       const snap = await getDoc(doc(this.db, 'site_config', 'admin_settings'));
       if (snap.exists()) {
@@ -1878,7 +2147,11 @@ class FirebaseDataService {
   }
 
   async fetchValidCodesCache() {
-    if (!this.isFirebaseReady || !this.db || !this.auth?.currentUser) return null;
+    try {
+      await this.ensureVerifiedAdminToken();
+    } catch {
+      return null;
+    }
     try {
       const snap = await getDoc(doc(this.db, 'metadata', 'valid_codes'));
       return snap.exists() ? snap.data() : null;
@@ -2074,7 +2347,12 @@ class FirebaseDataService {
     for (const item of pending) {
       try {
         const docRef = doc(this.db, 'events', item.eventId, 'checkins', item.docId);
-        const existing = await getDoc(docRef);
+        let existing = null;
+        try {
+          existing = await withTimeout(getDocFromServer(docRef), 4000, 'Checking existing check-in');
+        } catch {
+          existing = await getDoc(docRef);
+        }
         if (!existing.exists()) {
           await setDoc(docRef, {
             studentId: item.studentId,
@@ -2100,7 +2378,7 @@ class FirebaseDataService {
   }
 
   subscribeEventCheckIns(eventId, callback, onError, onMeta) {
-    if (!this.isFirebaseReady || !this.db || !this.auth?.currentUser || !eventId) {
+    if (!eventId) {
       callback([]);
       return () => { };
     }
@@ -2109,55 +2387,130 @@ class FirebaseDataService {
       callback([]);
       return () => { };
     }
-    const colRef = collection(this.db, 'events', safeEventId, 'checkins');
-    return onSnapshot(
-      colRef,
-      { includeMetadataChanges: true },
-      (snap) => {
-        const items = snap.docs
-          .map((d) => {
-            const data = d.data() || {};
-            const ts =
-              normalizeTimestamp(data.checkedInAt) ||
-              normalizeTimestamp(data.scannedAt) ||
-              data.clientCheckedInAt ||
-              data.clientScannedAt ||
-              '';
-            return {
-              ...data,
-              id: d.id,
-              checkedInAt: ts,
-              scannedAt: ts,
-              hasPendingWrites: d.metadata.hasPendingWrites
-            };
-          })
-          .sort((a, b) => String(b.checkedInAt || '').localeCompare(String(a.checkedInAt || '')));
 
-        if (onMeta) {
-          onMeta({
-            fromCache: snap.metadata.fromCache,
-            hasPendingWrites: snap.metadata.hasPendingWrites,
-            pendingCount: items.filter((row) => row.hasPendingWrites).length,
-            syncedAt: !snap.metadata.fromCache ? Date.now() : null
-          });
-        }
-        callback(items);
-      },
-      (err) => {
-        console.warn('Attendance listener error:', err);
-        if (onError) onError(err);
+    let disposed = false;
+    let firestoreUnsub = null;
+    let retriedOnce = false;
+
+    const detach = () => {
+      if (typeof firestoreUnsub === 'function') firestoreUnsub();
+      firestoreUnsub = null;
+    };
+
+    const attach = async () => {
+      try {
+        await this.ensureVerifiedAdminToken();
+      } catch {
+        if (!disposed) callback([]);
+        return;
       }
-    );
+      if (disposed || this._isSigningOut) return;
+
+      const colPath = `events/${safeEventId}/checkins`;
+      try {
+        const colRef = collection(this.db, 'events', safeEventId, 'checkins');
+        firestoreUnsub = onSnapshot(
+          colRef,
+          { includeMetadataChanges: true },
+          (snap) => {
+            if (disposed) return;
+            const items = snap.docs
+              .map((d) => {
+                const data = d.data() || {};
+                const ts =
+                  normalizeTimestamp(data.checkedInAt) ||
+                  normalizeTimestamp(data.scannedAt) ||
+                  data.clientCheckedInAt ||
+                  data.clientScannedAt ||
+                  '';
+                return {
+                  ...data,
+                  id: d.id,
+                  checkedInAt: ts,
+                  scannedAt: ts,
+                  hasPendingWrites: d.metadata.hasPendingWrites
+                };
+              })
+              .sort((a, b) => String(b.checkedInAt || '').localeCompare(String(a.checkedInAt || '')));
+
+            if (onMeta) {
+              onMeta({
+                fromCache: snap.metadata.fromCache,
+                hasPendingWrites: snap.metadata.hasPendingWrites,
+                pendingCount: items.filter((row) => row.hasPendingWrites).length,
+                syncedAt: !snap.metadata.fromCache ? Date.now() : null
+              });
+            }
+            callback(items);
+          },
+          async (err) => {
+            if (disposed || this._isSigningOut) return;
+            console.warn('Attendance listener error:', err);
+            const isPerm = err && (err.code === 'permission-denied' || err.code === 'unauthenticated');
+            if (isPerm && !retriedOnce) {
+              retriedOnce = true;
+              const probe = await this.probeRecoverPermissionDenied({
+                path: colPath,
+                operation: 'onSnapshot (collection)',
+                error: err
+              });
+              if (disposed || this._isSigningOut) return;
+              if (probe.recovered) {
+                detach();
+                attach();
+                return;
+              }
+              if (onError) onError(err, probe.diagnostics);
+              return;
+            }
+            const diag = await this.buildSafeAuthDiagnostics({
+              path: colPath,
+              operation: 'onSnapshot (collection)',
+              error: err
+            });
+            if (disposed || this._isSigningOut) return;
+            if (onError) onError(err, diag);
+          }
+        );
+      } catch (e) {
+        if (disposed || this._isSigningOut) return;
+        const diag = await this.buildSafeAuthDiagnostics({
+          path: colPath,
+          operation: 'onSnapshot attach',
+          error: e
+        });
+        if (onError) onError(e, diag);
+      }
+    };
+
+    attach();
+
+    return () => {
+      disposed = true;
+      detach();
+    };
   }
 
   // --- ADMIN AUTH ---
+  async refreshAdminToken() {
+    await this.ensureVerifiedAdminToken({ forceRefresh: true });
+    return this.auth.currentUser.getIdToken();
+  }
+
   async loginAdmin(username, password) {
     const cleanUser = (username || '').trim();
     const isAdminAlias = cleanUser.toUpperCase() === 'CODXADMIN';
-    const email = isAdminAlias ? ADMIN_EMAIL : cleanUser;
+    const email = (isAdminAlias ? ADMIN_EMAIL : cleanUser).toLowerCase();
 
     if (!email.includes('@') || !password) {
       return { success: false, error: 'Invalid admin username or password.' };
+    }
+
+    if (email !== ADMIN_EMAIL) {
+      return {
+        success: false,
+        error: `Account "${cleanUser}" is not authorized. Sign in with CODXADMIN (${ADMIN_EMAIL}).`
+      };
     }
 
     if (!this.isFirebaseReady || !this.auth) {
@@ -2165,9 +2518,19 @@ class FirebaseDataService {
     }
 
     try {
+      await this._authReadyPromise;
       const userCredential = await signInWithEmailAndPassword(this.auth, email, password);
+      if (!this.isAuthorizedAdminUser(userCredential.user)) {
+        try { await signOut(this.auth); } catch { }
+        return {
+          success: false,
+          error: `Signed-in account (${userCredential.user?.email || 'unknown'}) lacks CODX admin permissions.`
+        };
+      }
+      await userCredential.user.getIdToken(true);
+      this._lastPermRecoveryAt = 0;
       const adminUser = {
-        username: isAdminAlias ? 'CODXADMIN' : userCredential.user.email,
+        username: 'CODXADMIN',
         email: userCredential.user.email,
         uid: userCredential.user.uid,
         provider: 'firebase'
@@ -2187,59 +2550,99 @@ class FirebaseDataService {
     }
   }
 
-  logoutAdmin() {
-    if (this.isFirebaseReady && this.auth) {
-      try { signOut(this.auth); } catch { }
-    }
+  async logoutAdmin() {
+    this._isSigningOut = true;
     try {
       sessionStorage.removeItem(STORAGE_KEYS.ADMIN_SESSION);
     } catch { }
+    try {
+      if (this.isFirebaseReady && this.auth) {
+        await signOut(this.auth);
+      }
+    } catch {
+    } finally {
+      this._isSigningOut = false;
+    }
   }
 
   getAdminSession() {
-    if (!this.auth || !this.auth.currentUser) return null;
-    try {
-      const data = sessionStorage.getItem(STORAGE_KEYS.ADMIN_SESSION);
-      if (data) return JSON.parse(data);
-    } catch { }
+    const user = this.auth?.currentUser;
+    if (!this.isAuthorizedAdminUser(user)) return null;
     return {
-      username: this.auth.currentUser.email === ADMIN_EMAIL ? 'CODXADMIN' : this.auth.currentUser.email,
-      email: this.auth.currentUser.email,
-      uid: this.auth.currentUser.uid,
+      username: 'CODXADMIN',
+      email: user.email,
+      uid: user.uid,
       provider: 'firebase'
     };
   }
 
-  subscribeAdminAuth(callback) {
+  subscribeAdminAuth(callback, onMismatch) {
     if (!this.isFirebaseReady || !this.auth) {
       callback(null);
       return () => { };
     }
-    return onAuthStateChanged(this.auth, (user) => {
-      if (!user) {
+    let disposed = false;
+    let authUnsub = null;
+
+    this._authReadyPromise.then(() => {
+      if (disposed) return;
+      authUnsub = onAuthStateChanged(this.auth, async (user) => {
+        if (disposed) return;
+        if (!user) {
+          try {
+            sessionStorage.removeItem(STORAGE_KEYS.ADMIN_SESSION);
+          } catch { }
+          if (onMismatch) onMismatch('');
+          callback(null);
+          return;
+        }
+        if (!this.isAuthorizedAdminUser(user)) {
+          try {
+            sessionStorage.removeItem(STORAGE_KEYS.ADMIN_SESSION);
+          } catch { }
+          if (onMismatch) onMismatch(user.email || 'Unknown Firebase account');
+          callback(null);
+          return;
+        }
         try {
-          sessionStorage.removeItem(STORAGE_KEYS.ADMIN_SESSION);
+          await user.getIdToken();
         } catch { }
-        callback(null);
-        return;
-      }
-      const adminUser = {
-        username: user.email === ADMIN_EMAIL ? 'CODXADMIN' : user.email,
-        email: user.email,
-        uid: user.uid,
-        provider: 'firebase'
-      };
-      try {
-        sessionStorage.setItem(STORAGE_KEYS.ADMIN_SESSION, JSON.stringify(adminUser));
-      } catch { }
-      callback(adminUser);
+        if (disposed) return;
+        const adminUser = {
+          username: 'CODXADMIN',
+          email: user.email,
+          uid: user.uid,
+          provider: 'firebase'
+        };
+        try {
+          sessionStorage.setItem(STORAGE_KEYS.ADMIN_SESSION, JSON.stringify(adminUser));
+        } catch { }
+        if (onMismatch) onMismatch('');
+        callback(adminUser);
+      });
     });
+
+    return () => {
+      disposed = true;
+      if (typeof authUnsub === 'function') authUnsub();
+    };
   }
 
   getFirebaseConfig() {
     try {
       const stored = localStorage.getItem(STORAGE_KEYS.CONFIG);
-      if (stored) return JSON.parse(stored);
+      if (stored) {
+        const parsed = JSON.parse(stored);
+        if (
+          parsed &&
+          parsed.projectId === DEFAULT_FIREBASE_CONFIG.projectId &&
+          parsed.authDomain === DEFAULT_FIREBASE_CONFIG.authDomain &&
+          parsed.apiKey === DEFAULT_FIREBASE_CONFIG.apiKey
+        ) {
+          return parsed;
+        }
+        localStorage.removeItem(STORAGE_KEYS.CONFIG);
+      }
     } catch { }
     return DEFAULT_FIREBASE_CONFIG;
   }
@@ -2251,35 +2654,282 @@ class FirebaseDataService {
     } catch { }
   }
 
+  // Unified server-first sync for Sync Now / Retry Sync buttons in /admin.
+  // Always hits Cloud Firestore server directly (never masks stale cache as live).
+  async forceSyncFromServer({ selectedEventId = '', forceTokenRefresh = false, includeApplications = false } = {}) {
+    if (typeof navigator !== 'undefined' && !navigator.onLine) {
+      const err = new Error('Offline: device has no internet connection. Queued check-ins remain saved locally.');
+      err.code = 'offline';
+      err.diagnostics = await this.buildSafeAuthDiagnostics({
+        path: 'network',
+        operation: 'forceSyncFromServer',
+        error: err
+      });
+      throw err;
+    }
+
+    try {
+      await this.ensureVerifiedAdminToken({ forceRefresh: forceTokenRefresh });
+    } catch (authErr) {
+      const err = new Error('Auth expired or unauthorized - click Re-Login to sign in as CODXADMIN.');
+      err.code = authErr?.code || 'unauthenticated';
+      err.diagnostics = await this.buildSafeAuthDiagnostics({
+        path: 'auth',
+        operation: 'ensureVerifiedAdminToken',
+        error: err
+      });
+      throw err;
+    }
+
+    try {
+      await withTimeout(enableNetwork(this.db), 3500, 'Enabling network');
+    } catch { }
+
+    // Flush any pending writes / local WAL safely with short timeouts so offline or stuck sockets fail fast
+    try {
+      await withTimeout(waitForPendingWrites(this.db), 4500, 'Flushing pending writes');
+    } catch { }
+    if (selectedEventId) {
+      try {
+        await withTimeout(this.flushPendingWal(selectedEventId), 4500, 'Flushing local WAL');
+      } catch { }
+    }
+
+    const tagError = (err, path, op) => {
+      if (err && typeof err === 'object') {
+        err._codxPath = path;
+        err._codxOp = op;
+      }
+      return err;
+    };
+
+    const runReads = async () => {
+      let liveBanner = this.getLocalActiveEvent();
+      let bannerSnapExists = false;
+      let evSnap;
+      try {
+        evSnap = await withTimeout(
+          getDocFromServer(doc(this.db, 'site_config', 'active_event')),
+          NETWORK_TIMEOUT_MS,
+          'Syncing active banner'
+        );
+      } catch (e) {
+        throw tagError(e, 'site_config/active_event', 'getDocFromServer');
+      }
+      if (evSnap.exists()) {
+        bannerSnapExists = true;
+        const d = evSnap.data() || {};
+        liveBanner = {
+          ...DEFAULT_ACTIVE_EVENT,
+          ...d,
+          updatedAt: normalizeTimestamp(d.updatedAt)
+        };
+        this._writeVersionedCache(STORAGE_KEYS.ACTIVE_EVENT, { activeEvent: liveBanner });
+        this.listeners.activeEvent.forEach((cb) => cb(liveBanner));
+      }
+
+      let eventsSnap;
+      try {
+        eventsSnap = await withTimeout(
+          getDocsFromServer(collection(this.db, 'events')),
+          NETWORK_TIMEOUT_MS,
+          'Syncing events list'
+        );
+      } catch (e) {
+        throw tagError(e, 'events', 'getDocsFromServer (list)');
+      }
+      const events = eventsSnap.docs.map((d) => {
+        const data = d.data() || {};
+        return {
+          ...data,
+          id: d.id,
+          status: data.status === 'archived' ? 'archived' : 'active',
+          createdAt: normalizeTimestamp(data.createdAt),
+          updatedAt: normalizeTimestamp(data.updatedAt)
+        };
+      });
+
+      const candidateSlug = bannerSnapExists ? liveBanner.id : '';
+      if (candidateSlug && !events.some((ev) => ev.id === candidateSlug)) {
+        const migrated = {
+          id: candidateSlug,
+          title: liveBanner.title || 'CODX Campus Event',
+          dateLabel: liveBanner.dateLabel || '',
+          venue: liveBanner.venue || '',
+          status: 'active',
+          createdAt: new Date().toISOString(),
+          updatedAt: new Date().toISOString()
+        };
+        try {
+          await setDoc(
+            doc(this.db, 'events', candidateSlug),
+            { ...migrated, createdAt: serverTimestamp(), updatedAt: serverTimestamp() },
+            { merge: true }
+          );
+        } catch { }
+        events.unshift(migrated);
+      }
+
+      events.sort((a, b) => String(b.updatedAt || b.createdAt || '').localeCompare(String(a.updatedAt || a.createdAt || '')));
+      this._writeVersionedCache(STORAGE_KEYS.EVENTS_LIST, { items: events });
+
+      const checkinOptions = await this.fetchCheckInOptions();
+
+      let resolvedEventId = '';
+      if (selectedEventId && events.some((ev) => ev.id === selectedEventId)) {
+        resolvedEventId = selectedEventId;
+      } else if (liveBanner?.active && events.some((ev) => ev.id === liveBanner.id)) {
+        resolvedEventId = liveBanner.id;
+      } else {
+        const firstActive = events.find((ev) => ev.status !== 'archived');
+        resolvedEventId = (firstActive || events[0])?.id || '';
+      }
+
+      let checkIns = [];
+      if (resolvedEventId) {
+        try {
+          const checkInsRes = await this.fetchEventCheckInsFromServer(resolvedEventId);
+          checkIns = checkInsRes.items || [];
+        } catch (e) {
+          throw tagError(e, `events/${resolvedEventId}/checkins`, 'getDocsFromServer (list)');
+        }
+      }
+
+      let applicationsCount = null;
+      if (includeApplications) {
+        let appsSnap;
+        try {
+          appsSnap = await withTimeout(
+            getDocsFromServer(collection(this.db, 'applications')),
+            NETWORK_TIMEOUT_MS,
+            'Syncing applications'
+          );
+        } catch (e) {
+          throw tagError(e, 'applications', 'getDocsFromServer (list)');
+        }
+        const apps = this._sortDocs(
+          appsSnap.docs.map((d) => ({
+            ...d.data(),
+            id: d.id,
+            createdAt: normalizeTimestamp(d.data()?.createdAt)
+          }))
+        );
+        applicationsCount = apps.length;
+        this._safeSetLocalAdminList(STORAGE_KEYS.APPLICATIONS, apps);
+        this.listeners.applications.forEach((cb) => cb(apps));
+      }
+
+      return {
+        syncedAt: Date.now(),
+        events,
+        activeEvent: liveBanner,
+        checkinOptions,
+        resolvedEventId,
+        checkIns,
+        applicationsCount
+      };
+    };
+
+    try {
+      return await runReads();
+    } catch (err) {
+      const code = err?.code || '';
+      if (!forceTokenRefresh && (code === 'permission-denied' || code === 'unauthenticated')) {
+        const probe = await this.probeRecoverPermissionDenied({
+          path: err._codxPath || 'events / checkins',
+          operation: err._codxOp || 'forceSyncFromServer',
+          error: err
+        });
+        if (probe.recovered) {
+          try {
+            return await runReads();
+          } catch (retryErr) {
+            retryErr.diagnostics = await this.buildSafeAuthDiagnostics({
+              path: retryErr._codxPath || 'events / checkins',
+              operation: retryErr._codxOp || 'forceSyncFromServer (retry)',
+              error: retryErr
+            });
+            throw retryErr;
+          }
+        }
+        err.diagnostics = probe.diagnostics;
+        throw err;
+      }
+      err.diagnostics = await this.buildSafeAuthDiagnostics({
+        path: err._codxPath || 'events / checkins',
+        operation: err._codxOp || 'forceSyncFromServer',
+        error: err
+      });
+      throw err;
+    }
+  }
+
   // Strictly manual /admin action: dynamically imports factory seeds so public bundles stay seed-free.
-  async resetFactoryData() {
-    if (!this.isFirebaseReady || !this.db || !this.auth?.currentUser) {
+  // Never touches events, checkins, applications, or site_config.
+  async resetFactoryData({ mode = 'missing_only' } = {}) {
+    await this._authReadyPromise;
+    if (!this.isFirebaseReady || !this.db || !this.isAuthorizedAdmin()) {
       throw new Error('Admin authentication required to seed factory data.');
     }
     const {
       INITIAL_ARTICLES,
       INITIAL_TEAM,
       INITIAL_FRAMES,
-      INITIAL_TRACKS,
-      INITIAL_APPLICATIONS
+      INITIAL_TRACKS
     } = await import('../utils/seedData.js');
 
-    const resetCol = async (colName, defaults) => {
-      const snap = await getDocs(collection(this.db, colName));
-      await Promise.all(snap.docs.map((d) => deleteDoc(doc(this.db, colName, d.id))));
-      await Promise.all(
-        defaults.map((item, idx) =>
-          setDoc(doc(this.db, colName, String(item.id)), { ...item, _order: idx })
+    let addedCount = 0;
+    const isOverwrite = mode === 'overwrite_public';
+
+    const seedPublicCollection = async (colName, defaults, storageKey, listenerKey) => {
+      const snap = await withTimeout(
+        getDocsFromServer(collection(this.db, colName)),
+        NETWORK_TIMEOUT_MS,
+        `Reading ${colName}`
+      );
+      const existingIds = new Set(snap.docs.map((d) => d.id));
+
+      if (isOverwrite) {
+        await Promise.all(snap.docs.map((d) => deleteDoc(doc(this.db, colName, d.id))));
+        await Promise.all(
+          defaults.map((item, idx) =>
+            setDoc(doc(this.db, colName, String(item.id)), { ...item, _order: idx }, { merge: true })
+          )
+        );
+        addedCount += defaults.length;
+      } else {
+        const missing = defaults.filter((item) => !existingIds.has(String(item.id)));
+        await Promise.all(
+          missing.map((item) => {
+            const idx = defaults.findIndex((d) => String(d.id) === String(item.id));
+            return setDoc(doc(this.db, colName, String(item.id)), { ...item, _order: idx }, { merge: true });
+          })
+        );
+        addedCount += missing.length;
+      }
+
+      const freshSnap = await withTimeout(
+        getDocsFromServer(collection(this.db, colName)),
+        NETWORK_TIMEOUT_MS,
+        `Refreshing ${colName}`
+      );
+      const items = this._sortDocs(
+        freshSnap.docs.map((d) =>
+          normalizeDocMediaUrls({
+            ...d.data(),
+            id: d.id,
+            createdAt: normalizeTimestamp(d.data()?.createdAt)
+          })
         )
       );
+      return { storageKey, listenerKey, items };
     };
 
-    await Promise.all([
-      resetCol('codx_articles', INITIAL_ARTICLES),
-      resetCol('codx_officers', INITIAL_TEAM),
-      resetCol('frames', INITIAL_FRAMES),
-      resetCol('codx_committees', INITIAL_TRACKS),
-      resetCol('applications', INITIAL_APPLICATIONS)
+    const results = await Promise.all([
+      seedPublicCollection('codx_articles', INITIAL_ARTICLES, STORAGE_KEYS.ARTICLES, 'articles'),
+      seedPublicCollection('codx_officers', INITIAL_TEAM, STORAGE_KEYS.TEAM, 'team'),
+      seedPublicCollection('frames', INITIAL_FRAMES, STORAGE_KEYS.FRAMES, 'frames'),
+      seedPublicCollection('codx_committees', INITIAL_TRACKS, STORAGE_KEYS.TRACKS, 'tracks')
     ]);
 
     const nowVer = Date.now();
@@ -2290,17 +2940,16 @@ class FirebaseDataService {
       committeesVersion: nowVer
     });
 
-    this._safeSetLocalAdminList(STORAGE_KEYS.ARTICLES, INITIAL_ARTICLES, nowVer);
-    this._safeSetLocalAdminList(STORAGE_KEYS.TEAM, INITIAL_TEAM, nowVer);
-    this._safeSetLocalAdminList(STORAGE_KEYS.FRAMES, INITIAL_FRAMES, nowVer);
-    this._safeSetLocalAdminList(STORAGE_KEYS.TRACKS, INITIAL_TRACKS, nowVer);
-    this._safeSetLocalAdminList(STORAGE_KEYS.APPLICATIONS, INITIAL_APPLICATIONS);
+    for (const r of results) {
+      this._safeSetLocalAdminList(r.storageKey, r.items, nowVer);
+      this.listeners[r.listenerKey].forEach((cb) => cb(r.items));
+    }
 
-    this.listeners.articles.forEach((cb) => cb(INITIAL_ARTICLES));
-    this.listeners.team.forEach((cb) => cb(INITIAL_TEAM));
-    this.listeners.frames.forEach((cb) => cb(INITIAL_FRAMES));
-    this.listeners.tracks.forEach((cb) => cb(INITIAL_TRACKS));
-    this.listeners.applications.forEach((cb) => cb(INITIAL_APPLICATIONS));
+    return {
+      mode: isOverwrite ? 'overwrite_public' : 'missing_only',
+      addedCount,
+      totalCollections: 4
+    };
   }
 }
 

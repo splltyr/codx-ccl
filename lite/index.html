@@ -248,77 +248,119 @@
             <div id="lite-comm-cluster" class="box3-cluster"></div>
         </section>
 
-        <!-- 7. JOIN: Student Membership Application -->
+        <!-- 7. JOIN: Choose Your Path Google Form Portal -->
         <section class="section-spliter" id="apply">
             <div class="section">
-                <h2 class="section-header">JOIN THE COLLECTIVE. STUDENT APPLICATION.</h2>
-                <p class="page-text">Apply to become a member of CODX at FEU Diliman. Collaborate on real-world engineering projects, workshops, and student tech tracks.</p>
+                <span class="lite-badge">RECRUITMENT &amp; COMMUNITY</span>
+                <h2 class="section-header">JOIN THE COLLECTIVE</h2>
+                <p class="page-text">Pick the pathway that fits your goals at FEU Diliman, whether you want to learn alongside Tamaraw builders or step up to lead CODX committees.</p>
             </div>
-            <div class="form-cluster">
-                <div class="box4-apply">
-                    <h3 class="box-header-small">STUDENT MEMBERSHIP APPLICATION</h3>
-                    <div id="lite-apply-form-wrap" class="form-container">
-                        <form id="lite-apply-form">
-                            <div id="lite-apply-error" class="lite-apply-error" hidden></div>
-                            <div class="form-row">
-                                <div class="form-group">
-                                    <label class="sign-text" for="lite-app-name">Full Name *</label>
-                                    <input type="text" id="lite-app-name" maxlength="120" placeholder="e.g. Juan dela Cruz" required>
-                                </div>
-                                <div class="form-group">
-                                    <label class="sign-text" for="lite-app-email">Email Address *</label>
-                                    <input type="email" id="lite-app-email" maxlength="150" placeholder="juan.delacruz@feudiliman.edu.ph" required>
-                                </div>
-                            </div>
-                            <div class="form-row">
-                                <div class="form-group">
-                                    <label class="sign-text" for="lite-app-nickname">Nickname *</label>
-                                    <input type="text" id="lite-app-nickname" maxlength="60" placeholder="e.g. Juan / Johnny" required>
-                                </div>
-                                <div class="form-group">
-                                    <label class="sign-text" for="lite-app-year">Year Level</label>
-                                    <select id="lite-app-year" required>
-                                        <option value="Freshman (1st Year)">Freshman (1st Year)</option>
-                                        <option value="Sophomore (2nd Year)">Sophomore (2nd Year)</option>
-                                        <option value="Junior (3rd Year)">Junior (3rd Year)</option>
-                                        <option value="Senior (4th Year)">Senior (4th Year)</option>
-                                        <option value="5th Year">5th Year</option>
-                                    </select>
-                                </div>
-                            </div>
-                            <div class="form-group">
-                                <label class="sign-text" for="lite-app-track">Preferred Committee / Track</label>
-                                <select id="lite-app-track" required></select>
-                            </div>
-                            <div class="form-group">
-                                <label class="sign-text" for="lite-app-interest">Statement of Interest / Goals</label>
-                                <textarea id="lite-app-interest" maxlength="1000" rows="3" placeholder="Tell us about your interests, technical projects, or what you hope to build with CODX..."></textarea>
-                            </div>
-                            <label class="lite-consent-row">
-                                <input type="checkbox" id="lite-app-consent" required />
-                                <span>I grant permission for my student application details to be forwarded to the official CODX email (<strong style="color: gold;">codx@feudiliman.edu.ph</strong>). *</span>
-                            </label>
-                            <button type="submit" id="lite-apply-submit">SUBMIT APPLICATION</button>
-                        </form>
+
+            <div class="lite-join-grid">
+                <!-- General Membership Pathway Card -->
+                <article class="lite-join-card lite-join-card-violet">
+                    <div class="lite-join-eyebrow">GENERAL TRACK</div>
+                    <h3 class="lite-join-title">Become a Member</h3>
+                    <p class="lite-join-pitch">Join workshops, tech talks, creative sprints, and campus-wide builds alongside fellow Tamaraw innovators.</p>
+                    <ul class="lite-join-perks">
+                        <li>Priority access to CODX events &amp; workshops</li>
+                        <li>Community channels &amp; peer mentorship</li>
+                        <li>No prior experience required</li>
+                    </ul>
+                    <div class="lite-join-footer">
+                        <a
+                            id="lite-apply-member-link"
+                            href="https://docs.google.com/forms/d/e/1FAIpQLSfn3WAV30THn-4FOT7p9-wp1lIfsisVxdYAwuvGFLm82SOr4Q/viewform"
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            class="lite-join-btn lite-join-btn-violet"
+                        >
+                            Apply for Membership ↗
+                        </a>
+                        <div class="lite-join-meta">
+                            <span>Google Form · ~2 min</span>
+                            <button type="button" id="lite-copy-member-btn" class="lite-join-copy-btn">Copy link</button>
+                        </div>
                     </div>
+                </article>
 
-                    <div id="lite-pass-wrap" class="lite-pass-card" hidden></div>
+                <!-- Officership Pathway Card -->
+                <article class="lite-join-card lite-join-card-gold">
+                    <div class="lite-join-eyebrow lite-join-eyebrow-gold">LEADERSHIP TRACK</div>
+                    <h3 class="lite-join-title">Apply for Officership</h3>
+                    <p class="lite-join-pitch">Step behind the scenes to lead committees, ship software, direct creatives, and organize flagship events.</p>
+                    <ul class="lite-join-perks">
+                        <li>Hands-on leadership across org committees</li>
+                        <li>Direct experience in ops, media, or dev</li>
+                        <li>Collaborate closely with the Executive Board</li>
+                    </ul>
+                    <div class="lite-join-footer">
+                        <a
+                            id="lite-apply-officer-link"
+                            href="https://docs.google.com/forms/d/e/1FAIpQLScqAjgr8ii_UfIEdGWGYFX-ZeIf99_jSFlcr5bpoDnTnlpLHg/viewform"
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            class="lite-join-btn lite-join-btn-gold"
+                        >
+                            Apply for Officership ↗
+                        </a>
+                        <div class="lite-join-meta">
+                            <span>Google Form · ~5 min</span>
+                            <button type="button" id="lite-copy-officer-btn" class="lite-join-copy-btn">Copy link</button>
+                        </div>
+                    </div>
+                </article>
+            </div>
+
+            <!-- 3-Step How It Works Strip -->
+            <div class="lite-join-steps">
+                <div class="lite-join-step">
+                    <span class="lite-join-step-num">01</span>
+                    <div>
+                        <div class="lite-join-step-title">Choose &amp; Submit</div>
+                        <div class="lite-join-step-desc">Complete the Google Form for your track</div>
+                    </div>
                 </div>
+                <div class="lite-join-step">
+                    <span class="lite-join-step-num">02</span>
+                    <div>
+                        <div class="lite-join-step-title">Review &amp; Screening</div>
+                        <div class="lite-join-step-desc">Our team reviews applications carefully</div>
+                    </div>
+                </div>
+                <div class="lite-join-step">
+                    <span class="lite-join-step-num">03</span>
+                    <div>
+                        <div class="lite-join-step-title">Welcome to CODX</div>
+                        <div class="lite-join-step-desc">Watch your FEU email &amp; socials for updates</div>
+                    </div>
+                </div>
+            </div>
 
-                <div class="box4-apply">
-                    <div class="card-text">
+            <!-- Optional Committee Context Pill Drawer -->
+            <div id="lite-committees-wrap" class="lite-committees-wrap" hidden>
+                <button type="button" id="lite-committees-toggle" class="lite-committees-toggle" aria-expanded="false">
+                    Explore Our Committees
+                </button>
+                <div id="lite-committees-list" class="lite-committees-list" hidden></div>
+            </div>
+
+            <!-- Campus & Contact Info Divider -->
+            <div class="lite-contact-divider">
+                <div class="lite-contact-grid">
+                    <div class="lite-contact-item">
                         <h3>FEU Diliman Campus</h3>
                         <p>Don Fabian St, Commonwealth, Quezon City</p>
                     </div>
-                    <div class="card-text">
+                    <div class="lite-contact-item">
                         <h3>CODX Student Discord</h3>
                         <p>Connect with fellow student developers and officers</p>
                     </div>
-                    <div class="card-text">
+                    <div class="lite-contact-item">
                         <h3>Official Email</h3>
                         <p>codx@feudiliman.edu.ph</p>
                     </div>
-                    <div class="card-text">
+                    <div class="lite-contact-item">
                         <h3>Official Facebook Page</h3>
                         <p><a href="https://www.facebook.com/FEUD.CODX" target="_blank" rel="noopener noreferrer" style="color: gold;">facebook.com/FEUD.CODX</a></p>
                     </div>

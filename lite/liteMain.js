@@ -1,6 +1,7 @@
 import { firebaseData } from '../src/services/firebaseService';
 import { cyberAudio } from '../src/utils/audioSynth';
 import { renderPhotoInWindow } from '../src/utils/frameWindow';
+import { APPLICATION_FORM_LINKS, copyTextWithFallback } from '../src/constants/applicationLinks';
 
 // Manifest-gated state mirrors (never seeded with hardcoded defaults)
 let articlesView = { items: [], loading: true, isCachedFallback: false, error: null };
@@ -1057,152 +1058,73 @@ if (dirSearchEl) {
 }
 
 // ---------------------------------------------------------------------------
-// 5. Student Membership Application (#apply) with Double-Submit Lock & Error Retention
+// 5. Google Forms Pathway Portal (#apply) + Optional Committees Context
 // ---------------------------------------------------------------------------
-const appTrackSelect = document.getElementById('lite-app-track');
-const applyForm = document.getElementById('lite-apply-form');
-const applyErrorEl = document.getElementById('lite-apply-error');
-const applyFormWrap = document.getElementById('lite-apply-form-wrap');
-const passWrap = document.getElementById('lite-pass-wrap');
-const applySubmitBtn = document.getElementById('lite-apply-submit');
-let isLiteApplying = false;
+const memberLinkEl = document.getElementById('lite-apply-member-link');
+const officerLinkEl = document.getElementById('lite-apply-officer-link');
+const copyMemberBtn = document.getElementById('lite-copy-member-btn');
+const copyOfficerBtn = document.getElementById('lite-copy-officer-btn');
+const committeesWrapEl = document.getElementById('lite-committees-wrap');
+const committeesToggleBtn = document.getElementById('lite-committees-toggle');
+const committeesListEl = document.getElementById('lite-committees-list');
 
-function renderTrackOptions() {
-  if (!appTrackSelect) return;
-  const prevValue = appTrackSelect.value;
-  const tracksList = tracksView.items || [];
-  const options =
-    tracksList.length > 0
-      ? tracksList.map((t) => t?.name).filter(Boolean)
-      : ['General Membership'];
-
-  appTrackSelect.innerHTML = options
-    .map((name) => `<option value="${escapeHtml(name)}">${escapeHtml(name)}</option>`)
-    .join('');
-
-  if (prevValue && options.includes(prevValue)) {
-    appTrackSelect.value = prevValue;
-  }
+if (memberLinkEl) {
+  memberLinkEl.setAttribute('href', APPLICATION_FORM_LINKS.membership.url);
+  memberLinkEl.addEventListener('click', () => cyberAudio.playClick());
+}
+if (officerLinkEl) {
+  officerLinkEl.setAttribute('href', APPLICATION_FORM_LINKS.officership.url);
+  officerLinkEl.addEventListener('click', () => cyberAudio.playClick());
 }
 
-if (applyForm) {
-  applyForm.addEventListener('submit', async (e) => {
-    e.preventDefault();
-    if (isLiteApplying) return;
+function attachLiteCopyHandler(btn, url, label) {
+  if (!btn) return;
+  let resetTimer = null;
+  btn.addEventListener('click', async () => {
     cyberAudio.playClick();
-
-    const fullName = (document.getElementById('lite-app-name').value || '').trim();
-    const email = (document.getElementById('lite-app-email').value || '').trim();
-    const nickname = (document.getElementById('lite-app-nickname').value || '').trim();
-    const year = document.getElementById('lite-app-year').value;
-    const track = appTrackSelect ? appTrackSelect.value : 'General Membership';
-    const interest = (document.getElementById('lite-app-interest').value || '').trim();
-    const emailPermission = document.getElementById('lite-app-consent').checked;
-
-    if (!fullName || !email || !nickname || !emailPermission) return;
-
-    isLiteApplying = true;
-    if (applyErrorEl) {
-      applyErrorEl.hidden = true;
-      applyErrorEl.textContent = '';
+    const ok = await copyTextWithFallback(url);
+    if (!ok) {
+      showToast('Copy unavailable. Tap the Apply button directly.');
+      return;
     }
-    if (applySubmitBtn) {
-      applySubmitBtn.disabled = true;
-      applySubmitBtn.textContent = 'SUBMITTING APPLICATION...';
-    }
-
-    try {
-      await firebaseData.submitApplication({
-        fullName,
-        email,
-        nickname,
-        discord: nickname,
-        year,
-        track,
-        interest,
-        emailPermission,
-        sentToEmail: 'codx@feudiliman.edu.ph',
-        status: 'pending',
-      });
-
-      const passId = 'CODX-' + Math.floor(100000 + Math.random() * 900000);
-      const issuedDate = new Date().toLocaleDateString('en-US', {
-        month: 'short',
-        day: 'numeric',
-        year: 'numeric',
-      });
-
-      const subject = encodeURIComponent(
-        `[CODX Membership Application] - ${fullName} (${track})`
-      );
-      const body = encodeURIComponent(
-        `Dear CODX Council,\n\nI am submitting my student membership application to CODX FEU Diliman.\n\nApplicant Information:\n----------------------\nFull Name: ${fullName}\nNickname: ${nickname}\nEmail: ${email}\nYear Level: ${year}\nPreferred Track: ${track}\n\nStatement of Interest / Goals:\n${interest || 'N/A'}\n\nAccess Pass ID: ${passId}\nApplication Date: ${issuedDate}\n\nI consent and grant permission for my application details to be processed by CODX.`
-      );
-      const mailtoUrl = `mailto:codx@feudiliman.edu.ph?subject=${subject}&body=${body}`;
-
-      cyberAudio.playChime(659.25, 0.35);
-      showToast('Application submitted! Digital Access Pass issued.');
-
-      if (applyFormWrap && passWrap) {
-        applyFormWrap.hidden = true;
-        passWrap.hidden = false;
-        passWrap.innerHTML = `
-          <div style="font-size: 11px; color: #34d399; font-weight: 700;">CODX DIGITAL ACCESS PASS • ACTIVE</div>
-          <div class="lite-pass-code">${escapeHtml(passId)}</div>
-          <div class="lite-pass-grid">
-            <div><span style="color:#a1a1aa;">APPLICANT:</span><br><strong>${escapeHtml(fullName)}</strong></div>
-            <div><span style="color:#a1a1aa;">NICKNAME:</span><br><strong>${escapeHtml(nickname)}</strong></div>
-            <div><span style="color:#a1a1aa;">COMMITTEE / TRACK:</span><br><strong style="color:gold;">${escapeHtml(track)}</strong></div>
-            <div><span style="color:#a1a1aa;">EMAIL:</span><br><strong>${escapeHtml(email)}</strong></div>
-            <div><span style="color:#a1a1aa;">DATE ISSUED:</span><br><strong>${escapeHtml(issuedDate)}</strong></div>
-            <div><span style="color:#a1a1aa;">DESTINATION:</span><br><strong style="color:#34d399;">codx@feudiliman.edu.ph</strong></div>
-          </div>
-          <div class="lite-pass-actions">
-            <button type="button" id="lite-copy-pass-btn">COPY PASS ID</button>
-            <a href="${escapeHtml(mailtoUrl)}">OPEN EMAIL CLIENT</a>
-            <button type="button" id="lite-new-app-btn" style="border-color: rgba(255,255,255,0.25); color: #fff; background: rgba(255,255,255,0.06);">NEW APPLICATION</button>
-          </div>
-        `;
-
-        const copyBtn = document.getElementById('lite-copy-pass-btn');
-        if (copyBtn) {
-          copyBtn.addEventListener('click', () => {
-            if (navigator.clipboard) {
-              navigator.clipboard.writeText(passId).catch(() => {});
-            }
-            copyBtn.textContent = 'COPIED!';
-            showToast('Pass ID copied to clipboard.');
-          });
-        }
-
-        const newAppBtn = document.getElementById('lite-new-app-btn');
-        if (newAppBtn) {
-          newAppBtn.addEventListener('click', () => {
-            applyForm.reset();
-            renderTrackOptions();
-            passWrap.hidden = true;
-            applyFormWrap.hidden = false;
-          });
-        }
-      }
-    } catch (err) {
-      const msg = err?.message || 'Could not submit application. Check connection and retry.';
-      if (applyErrorEl) {
-        applyErrorEl.textContent = msg;
-        applyErrorEl.hidden = false;
-      }
-      showToast(msg);
-      if (applySubmitBtn) applySubmitBtn.textContent = 'RETRY SUBMISSION';
-    } finally {
-      isLiteApplying = false;
-      if (applySubmitBtn) {
-        applySubmitBtn.disabled = false;
-        if (applySubmitBtn.textContent === 'SUBMITTING APPLICATION...') {
-          applySubmitBtn.textContent = 'SUBMIT APPLICATION';
-        }
-      }
-    }
+    btn.textContent = 'Copied!';
+    btn.classList.add('is-copied');
+    showToast(`${label} form link copied!`);
+    if (resetTimer) clearTimeout(resetTimer);
+    resetTimer = setTimeout(() => {
+      btn.textContent = 'Copy link';
+      btn.classList.remove('is-copied');
+    }, 2200);
   });
+}
+
+attachLiteCopyHandler(copyMemberBtn, APPLICATION_FORM_LINKS.membership.url, 'Membership');
+attachLiteCopyHandler(copyOfficerBtn, APPLICATION_FORM_LINKS.officership.url, 'Officership');
+
+if (committeesToggleBtn && committeesListEl) {
+  committeesToggleBtn.addEventListener('click', () => {
+    cyberAudio.playClick();
+    const nextOpen = committeesListEl.hidden;
+    committeesListEl.hidden = !nextOpen;
+    committeesToggleBtn.setAttribute('aria-expanded', nextOpen ? 'true' : 'false');
+  });
+}
+
+function renderLiteCommitteesContext() {
+  if (!committeesWrapEl || !committeesListEl || !committeesToggleBtn) return;
+  const tracksList = tracksView.items || [];
+  if (tracksList.length === 0) {
+    committeesWrapEl.hidden = true;
+    return;
+  }
+  committeesToggleBtn.textContent = `Explore Our Committees (${tracksList.length})`;
+  committeesListEl.innerHTML = tracksList
+    .map(
+      (t) =>
+        `<span class="lite-committee-pill" title="${escapeHtml(t?.description || t?.name || '')}">${escapeHtml(t?.name || '')}</span>`
+    )
+    .join('');
+  committeesWrapEl.hidden = false;
 }
 
 // ---------------------------------------------------------------------------
@@ -1273,7 +1195,7 @@ firebaseData.subscribePublicCollection('team', (state) => {
 
 firebaseData.subscribePublicCollection('tracks', (state) => {
   tracksView = state;
-  renderTrackOptions();
+  renderLiteCommitteesContext();
   syncOfflineBanner();
 });
 

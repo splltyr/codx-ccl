@@ -19,8 +19,15 @@ export default function Navbar({ onOpenJoinModal }) {
       setIsScrolled(window.scrollY > 20);
 
       // Section spy to highlight current active navbar item
+      if (window.scrollY < 80) {
+        setActiveSection('hero');
+        return;
+      }
       const sections = ['hero', 'events', 'about', 'tracks', 'pfp-forge', 'council', 'contact'];
-      if (window.innerHeight + window.scrollY >= document.documentElement.scrollHeight - 24) {
+      if (
+        document.documentElement.scrollHeight > window.innerHeight + 120 &&
+        window.innerHeight + window.scrollY >= document.documentElement.scrollHeight - 24
+      ) {
         setActiveSection('contact');
         return;
       }

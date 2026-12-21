@@ -122,11 +122,13 @@ export function getPreConfiguredMediaConfig() {
   };
 }
 
-export async function fetchOrAutoInitMediaConfig() {
+export async function fetchOrAutoInitMediaConfig({ onPermissionDiagnostic } = {}) {
   const fallbackPre = getPreConfiguredMediaConfig();
   const localCfg = readLocalMediaConfig();
 
-  if (!firebaseData.isFirebaseReady || !firebaseData.db || !firebaseData.auth?.currentUser) {
+  try {
+    await firebaseData.ensureVerifiedAdminToken();
+  } catch {
     return {
       ...(localCfg?.cloudName ? localCfg : fallbackPre),
       source: localCfg?.cloudName ? 'local' : 'default'
@@ -139,8 +141,31 @@ export async function fetchOrAutoInitMediaConfig() {
     let snap = null;
     try {
       snap = await getDocFromServer(docRef);
-    } catch {
-      snap = await getDoc(docRef);
+    } catch (serverErr) {
+      const code = serverErr?.code || '';
+      if (code === 'permission-denied' || code === 'unauthenticated') {
+        const probe = await firebaseData.probeRecoverPermissionDenied({
+          path: 'site_config/media_config',
+          operation: 'getDocFromServer',
+          error: serverErr
+        });
+        if (probe.recovered) {
+          snap = await getDocFromServer(docRef);
+        } else {
+          if (typeof onPermissionDiagnostic === 'function') {
+            onPermissionDiagnostic(serverErr, probe.diagnostics);
+          }
+          return {
+            ...(localCfg?.cloudName ? localCfg : fallbackPre),
+            source: localCfg?.cloudName ? 'local-fallback' : 'default-fallback',
+            warning: serverErr?.message || ''
+          };
+        }
+      } else if (code === 'unavailable' || code === 'timeout') {
+        snap = await getDoc(docRef);
+      } else {
+        throw serverErr;
+      }
     }
 
     if (snap && snap.exists()) {
@@ -154,13 +179,13 @@ export async function fetchOrAutoInitMediaConfig() {
     }
 
     // Doc does not exist yet: auto-initialize only when .env provides both Cloud Name and Upload Preset
-    if (fallbackPre.cloudName && fallbackPre.uploadPreset) {
+    if (fallbackPre.cloudName && fallbackPre.uploadPreset && firebaseData.isAuthorizedAdmin()) {
       await setDoc(docRef, {
         cloudName: fallbackPre.cloudName,
         uploadPreset: fallbackPre.uploadPreset,
         updatedAt: serverTimestamp(),
         updatedBy: 'CODXADMIN'
-      });
+      }, { merge: true });
       writeLocalMediaConfig(fallbackPre);
       return { ...fallbackPre, source: 'auto-initialized' };
     }
@@ -197,7 +222,8 @@ export async function saveMediaConfig(rawConfig) {
 
   writeLocalMediaConfig(payload);
 
-  if (firebaseData.isFirebaseReady && firebaseData.db && firebaseData.auth?.currentUser) {
+  if (firebaseData.isFirebaseReady && firebaseData.db) {
+    await firebaseData.ensureVerifiedAdminToken();
     await setDoc(doc(firebaseData.db, 'site_config', 'media_config'), {
       cloudName: cleanName,
       uploadPreset: cleanPreset,
@@ -564,9 +590,7 @@ const LEGACY_MIGRATION_TARGETS = [
 ];
 
 export async function migrateLegacyBase64Images(config, onProgress) {
-  if (!firebaseData.isFirebaseReady || !firebaseData.db || !firebaseData.auth?.currentUser) {
-    throw new Error('Sign in as an authenticated officer before migrating images.');
-  }
+  await firebaseData.ensureVerifiedAdminToken();
 
   const cleanName = extractCloudName(config?.cloudName || '');
   const cleanPreset = String(config?.uploadPreset || DEFAULT_MEDIA_CONFIG.uploadPreset).trim();

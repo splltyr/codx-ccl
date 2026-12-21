@@ -25,7 +25,9 @@ import {
   ArrowLeft,
   Settings,
   Link,
-  CheckCircle
+  CheckCircle,
+  Loader2,
+  RefreshCw
 } from 'lucide-react';
 import { GithubIcon, LinkedinIcon, FacebookIcon } from './BrandIcons';
 import { firebaseData } from '../services/firebaseService';
@@ -46,7 +48,22 @@ import ModalPortal from './ModalPortal';
 const EventCheckInTab = lazy(() => import('./EventCheckInTab'));
 
 export default function AdminPortal({ isOpen = true, onClose, onShowToast, standalone = false }) {
-  const [session, setSession] = useState(() => firebaseData.getAdminSession());
+  const [session, setSession] = useState(null);
+  const [authLoading, setAuthLoading] = useState(true);
+  const [authMismatchEmail, setAuthMismatchEmail] = useState('');
+  const [protectedSyncError, setProtectedSyncError] = useState('');
+  const [protectedSyncDiag, setProtectedSyncDiag] = useState(null);
+  const [showProtectedDiag, setShowProtectedDiag] = useState(false);
+  const [isRetryingSync, setIsRetryingSync] = useState(false);
+  const [adminListenerEpoch, setAdminListenerEpoch] = useState(0);
+  const lastAdminSyncAtRef = useRef(0);
+  const [itemToDelete, setItemToDelete] = useState(null); // { kind: 'article' | 'member' | 'track', id, title, cloudinaryNote }
+  const [isDeletingItem, setIsDeletingItem] = useState(false);
+  const [maintenanceOpen, setMaintenanceOpen] = useState(false);
+  const [seedModalOpen, setSeedModalOpen] = useState(false);
+  const [seedConfirmWord, setSeedConfirmWord] = useState('');
+  const [overwritePublicCollections, setOverwritePublicCollections] = useState(false);
+  const [isSeedingFactory, setIsSeedingFactory] = useState(false);
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
@@ -149,18 +166,28 @@ export default function AdminPortal({ isOpen = true, onClose, onShowToast, stand
     tags: 'CODX, Officer'
   });
 
-  // Keep session synchronized strictly with Firebase Auth
+  // Keep session synchronized strictly with verified Firebase Auth officer account
   useEffect(() => {
-    const unsubAuth = firebaseData.subscribeAdminAuth((authUser) => {
-      setSession(authUser);
-      if (!authUser) {
-        setFrames([]);
-        setArticles([]);
-        setTeam([]);
-        setApplications([]);
-        setTracks([]);
+    const unsubAuth = firebaseData.subscribeAdminAuth(
+      (authUser) => {
+        setSession(authUser);
+        setAuthLoading(false);
+        setProtectedSyncError('');
+        setProtectedSyncDiag(null);
+        setShowProtectedDiag(false);
+        if (!authUser) {
+          setFrames([]);
+          setArticles([]);
+          setTeam([]);
+          setApplications([]);
+          setTracks([]);
+        }
+      },
+      (mismatchEmail) => {
+        setAuthMismatchEmail(mismatchEmail || '');
+        setAuthLoading(false);
       }
-    });
+    );
     return () => {
       if (typeof unsubAuth === 'function') unsubAuth();
     };
@@ -168,14 +195,22 @@ export default function AdminPortal({ isOpen = true, onClose, onShowToast, stand
 
   // Only subscribe to protected Firestore collections once Firebase Auth session is verified
   useEffect(() => {
-    if (!session || (!isOpen && !standalone)) {
+    if (authLoading || !session || (!isOpen && !standalone)) {
       return undefined;
     }
 
     const unsubFrames = firebaseData.subscribeFrames(setFrames);
     const unsubArticles = firebaseData.subscribeArticles(setArticles);
     const unsubTeam = firebaseData.subscribeTeam(setTeam);
-    const unsubApps = firebaseData.subscribeApplications(setApplications);
+    const unsubApps = firebaseData.subscribeApplications(setApplications, (err, diag) => {
+      const code = err?.code || 'sync-error';
+      if (code === 'permission-denied' || code === 'unauthenticated') {
+        setProtectedSyncError(
+          `Firestore denied officer access (${code}: ${err?.message || 'Missing or insufficient permissions.'}). Signed in as "${session.email || 'none'}"; Firestore rules require UID "NvFkQjnn7MPEJT5rXUjUvpF9Fhb2" or email "codxadmin@codx-fb513.web.app".`
+        );
+        setProtectedSyncDiag(diag || err?.diagnostics || null);
+      }
+    });
     const unsubTracks = firebaseData.subscribeTracks(setTracks);
 
     return () => {
@@ -185,17 +220,26 @@ export default function AdminPortal({ isOpen = true, onClose, onShowToast, stand
       if (typeof unsubApps === 'function') unsubApps();
       if (typeof unsubTracks === 'function') unsubTracks();
     };
-  }, [session, isOpen, standalone]);
+  }, [authLoading, session, isOpen, standalone, adminListenerEpoch]);
 
   // Auto-load & auto-initialize Cloudinary media_config when authenticated officer opens /admin
   useEffect(() => {
-    if (!session || (!isOpen && !standalone)) {
+    if (authLoading || !session || (!isOpen && !standalone)) {
       return undefined;
     }
     let cancelled = false;
     (async () => {
       try {
-        const cfg = await fetchOrAutoInitMediaConfig();
+        const cfg = await fetchOrAutoInitMediaConfig({
+          onPermissionDiagnostic: (err, diag) => {
+            if (cancelled) return;
+            const code = err?.code || 'permission-denied';
+            setProtectedSyncError(
+              `Firestore denied access to site_config/media_config (${code}: ${err?.message || 'Missing or insufficient permissions.'}).`
+            );
+            setProtectedSyncDiag(diag || err?.diagnostics || null);
+          }
+        });
         if (cancelled) return;
         const resolvedName = extractCloudName(cfg?.cloudName || '');
         const resolvedPreset = cfg?.uploadPreset || DEFAULT_MEDIA_CONFIG.uploadPreset;
@@ -212,7 +256,7 @@ export default function AdminPortal({ isOpen = true, onClose, onShowToast, stand
     return () => {
       cancelled = true;
     };
-  }, [session, isOpen, standalone]);
+  }, [authLoading, session, isOpen, standalone]);
 
   // auth
   const handleLogin = async (e) => {
@@ -223,6 +267,10 @@ export default function AdminPortal({ isOpen = true, onClose, onShowToast, stand
     const res = await firebaseData.loginAdmin(username, password);
     if (res.success) {
       setSession(res.user);
+      setAuthMismatchEmail('');
+      setProtectedSyncError('');
+      setProtectedSyncDiag(null);
+      setShowProtectedDiag(false);
       setPassword('');
       cyberAudio.playChime(659, 0.3);
       if (onShowToast) onShowToast('Signed in to CODX Admin Dashboard.');
@@ -235,10 +283,51 @@ export default function AdminPortal({ isOpen = true, onClose, onShowToast, stand
     cyberAudio.playClick();
     firebaseData.logoutAdmin();
     setSession(null);
+    setAuthMismatchEmail('');
+    setProtectedSyncError('');
+    setProtectedSyncDiag(null);
+    setShowProtectedDiag(false);
     setUsername('');
     setPassword('');
     if (onShowToast) onShowToast('Signed out of Admin Dashboard.');
   };
+
+  const handleRetryProtectedSync = async () => {
+    if (isRetryingSync) return;
+    if (Date.now() - lastAdminSyncAtRef.current < 2000) {
+      if (onShowToast) onShowToast('Already synced a moment ago - please wait 2 seconds.');
+      return;
+    }
+    cyberAudio.playClick();
+    lastAdminSyncAtRef.current = Date.now();
+    setIsRetryingSync(true);
+    try {
+      await firebaseData.forceSyncFromServer({
+        forceTokenRefresh: true,
+        includeApplications: true
+      });
+      setProtectedSyncError('');
+      setProtectedSyncDiag(null);
+      setShowProtectedDiag(false);
+      setAdminListenerEpoch((n) => n + 1);
+      if (onShowToast) onShowToast('Synced with Cloud Firestore server.');
+    } catch (err) {
+      setProtectedSyncError(err?.message || 'Could not reach Cloud Firestore. Please check connection or re-login.');
+      setProtectedSyncDiag(
+        err?.diagnostics || (await firebaseData.buildSafeAuthDiagnostics({
+          path: 'applications / events',
+          operation: 'forceSyncFromServer',
+          error: err
+        }))
+      );
+    } finally {
+      setIsRetryingSync(false);
+    }
+  };
+
+  const isAdminDestructiveLocked = Boolean(
+    authLoading || protectedSyncError || isDeletingItem || isDeletingFrame || isSeedingFactory
+  );
 
   // frame upload & crud (Cloudinary unsigned preset + 600x600 transparent WebP <= 150 KB)
   const handleSaveMediaSettings = async (e) => {
@@ -539,12 +628,15 @@ export default function AdminPortal({ isOpen = true, onClose, onShowToast, stand
     }
   };
 
-  const handleDeleteArticle = async (id, title) => {
-    if (window.confirm(`Delete article "${title}"?\n\nNote: This removes the post from the website immediately. Old uploaded images can be cleaned up manually in Cloudinary Media Library if desired.`)) {
-      cyberAudio.playClick();
-      await firebaseData.deleteArticle(id);
-      if (onShowToast) onShowToast('Article deleted.');
-    }
+  const handleDeleteArticle = (id, title) => {
+    if (isAdminDestructiveLocked) return;
+    cyberAudio.playClick();
+    setItemToDelete({
+      kind: 'article',
+      id,
+      title: title || 'Untitled Article',
+      cloudinaryNote: true
+    });
   };
 
   // team roster (240x240 center-cropped square WebP <= 25 KB via Cloudinary)
@@ -635,15 +727,18 @@ export default function AdminPortal({ isOpen = true, onClose, onShowToast, stand
     });
   };
 
-  const handleDeleteMember = async (id, name) => {
-    if (window.confirm(`Remove officer "${name}" from directory?\n\nNote: Replacing or deleting removes them from the site right away; old uploaded files can be cleaned up manually in Cloudinary Media Library if desired.`)) {
-      cyberAudio.playClick();
-      await firebaseData.deleteTeamMember(id);
-      if (onShowToast) onShowToast('Officer removed.');
-    }
+  const handleDeleteMember = (id, name) => {
+    if (isAdminDestructiveLocked) return;
+    cyberAudio.playClick();
+    setItemToDelete({
+      kind: 'member',
+      id,
+      title: name || 'Officer',
+      cloudinaryNote: true
+    });
   };
 
-  // applications
+  // applications (client deletion disabled by firestore.rules to preserve legacy archive)
   const handleApproveApp = async (id) => {
     cyberAudio.playClick();
     await firebaseData.updateApplicationStatus(id, 'approved');
@@ -654,14 +749,6 @@ export default function AdminPortal({ isOpen = true, onClose, onShowToast, stand
     cyberAudio.playClick();
     await firebaseData.updateApplicationStatus(id, 'archived');
     if (onShowToast) onShowToast('Application archived.');
-  };
-
-  const handleDeleteApp = async (id, name) => {
-    if (window.confirm(`Delete membership application for "${name}"?`)) {
-      cyberAudio.playClick();
-      await firebaseData.deleteApplication(id);
-      if (onShowToast) onShowToast('Application deleted.');
-    }
   };
 
   // committee tracks
@@ -681,23 +768,65 @@ export default function AdminPortal({ isOpen = true, onClose, onShowToast, stand
     setTrackForm({ name: '', description: '' });
   };
 
-  const handleDeleteTrack = async (id, name) => {
-    if (window.confirm(`Delete committee track "${name}"?`)) {
-      cyberAudio.playClick();
-      await firebaseData.deleteTrack(id);
-      if (onShowToast) onShowToast('Committee track deleted.');
+  const handleDeleteTrack = (id, name) => {
+    if (isAdminDestructiveLocked) return;
+    cyberAudio.playClick();
+    setItemToDelete({
+      kind: 'track',
+      id,
+      title: name || 'Committee Track',
+      cloudinaryNote: false
+    });
+  };
+
+  const confirmDeleteItem = async () => {
+    if (!itemToDelete || isDeletingItem) return;
+    const target = itemToDelete;
+    cyberAudio.playClick();
+    setIsDeletingItem(true);
+    try {
+      if (target.kind === 'article') {
+        await firebaseData.deleteArticle(target.id);
+        if (onShowToast) onShowToast('Article deleted.');
+      } else if (target.kind === 'member') {
+        await firebaseData.deleteTeamMember(target.id);
+        if (onShowToast) onShowToast('Officer removed from directory.');
+      } else if (target.kind === 'track') {
+        await firebaseData.deleteTrack(target.id);
+        if (onShowToast) onShowToast('Committee track deleted.');
+      }
+      setItemToDelete(null);
+    } catch (err) {
+      if (onShowToast) onShowToast(err?.message || 'Failed to delete item.');
+    } finally {
+      setIsDeletingItem(false);
     }
   };
 
-  const handleResetDefaults = async () => {
-    if (window.confirm('Seed or restore all frames, articles, members, and committee tracks to CODX factory defaults? (Public caches will auto-refresh.)')) {
-      cyberAudio.playClick();
-      try {
-        await firebaseData.resetFactoryData();
-        if (onShowToast) onShowToast('Factory data seeded and public manifest bumped.');
-      } catch (err) {
-        if (onShowToast) onShowToast(err?.message || 'Could not seed factory data.');
+  const requiredSeedWord = overwritePublicCollections ? 'RESET' : 'SEED';
+
+  const handleConfirmFactorySeed = async () => {
+    if (isSeedingFactory || isAdminDestructiveLocked) return;
+    if (seedConfirmWord.trim().toUpperCase() !== requiredSeedWord) return;
+    cyberAudio.playClick();
+    setIsSeedingFactory(true);
+    try {
+      const mode = overwritePublicCollections ? 'overwrite_public' : 'missing_only';
+      const res = await firebaseData.resetFactoryData({ mode });
+      setSeedModalOpen(false);
+      setSeedConfirmWord('');
+      setOverwritePublicCollections(false);
+      if (onShowToast) {
+        onShowToast(
+          mode === 'overwrite_public'
+            ? `Public factory collections reset (${res.addedCount} items written). Events/check-ins/applications untouched.`
+            : `Safe seed complete: added ${res.addedCount} missing factory item(s). Existing records untouched.`
+        );
       }
+    } catch (err) {
+      if (onShowToast) onShowToast(err?.message || 'Could not seed factory data.');
+    } finally {
+      setIsSeedingFactory(false);
     }
   };
 
@@ -726,7 +855,11 @@ export default function AdminPortal({ isOpen = true, onClose, onShowToast, stand
               </span>
             </div>
             <div className="text-[11px] font-mono text-slate-400">
-              {session ? `Signed in as: ${session.username || session.email}` : 'Officer Authentication Required'}
+              {authLoading
+                ? 'Checking Officer Session...'
+                : session
+                  ? `Signed in as: ${session.username} (${session.email})`
+                  : 'Officer Authentication Required'}
             </div>
           </div>
         </div>
@@ -763,7 +896,14 @@ export default function AdminPortal({ isOpen = true, onClose, onShowToast, stand
 
       {/* Modal Body */}
       <div className="flex-1 overflow-y-auto p-6">
-        {!session ? (
+        {authLoading ? (
+          <div className="max-w-md mx-auto py-16 text-center space-y-3">
+            <Loader2 className="w-8 h-8 mx-auto text-[#FFD700] animate-spin" aria-hidden="true" />
+            <div className="text-xs font-mono text-slate-300">
+              Verifying Firebase Auth officer session...
+            </div>
+          </div>
+        ) : !session ? (
           /* Secure Admin Login Screen */
           <div className="max-w-md mx-auto py-10 text-center">
             <div className="w-14 h-14 mx-auto mb-4 rounded-2xl bg-[#120726]/80 border border-[#FFD700]/30 flex items-center justify-center text-[#FFD700] shadow-[0_0_20px_rgba(255,215,0,0.25)]">
@@ -775,6 +915,24 @@ export default function AdminPortal({ isOpen = true, onClose, onShowToast, stand
             <p className="text-xs text-slate-300 font-mono mb-6">
               Sign in with your administrator credentials to manage officers, committees, frames, and applications.
             </p>
+
+            {authMismatchEmail && (
+              <div className="mb-4 p-3.5 rounded-xl bg-amber-500/15 border border-amber-400/40 text-amber-200 text-xs font-mono space-y-2 text-left" role="alert">
+                <div className="flex items-start gap-2">
+                  <AlertCircle className="w-4 h-4 text-[#FFD700] shrink-0 mt-0.5" aria-hidden="true" />
+                  <span>
+                    Currently signed in as <strong>{authMismatchEmail}</strong>, which does not match the Firestore admin rule (<code>codxadmin@codx-fb513.web.app</code>). Sign out and log in with <code>CODXADMIN</code>.
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={handleLogout}
+                  className="px-3 py-1.5 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 border border-amber-400/40 text-white font-bold cursor-pointer"
+                >
+                  Sign Out ({authMismatchEmail})
+                </button>
+              </div>
+            )}
 
             {loginError && (
               <div className="mb-4 p-3 rounded-xl bg-rose-500/15 border border-rose-500/30 text-rose-300 text-xs font-mono flex items-center gap-2 text-left" role="alert">
@@ -836,6 +994,62 @@ export default function AdminPortal({ isOpen = true, onClose, onShowToast, stand
         ) : (
           /* Logged In Admin Dashboard */
           <div>
+            {protectedSyncError && (
+              <div
+                role="alert"
+                className="mb-5 p-4 rounded-2xl bg-rose-500/15 border border-rose-500/40 text-rose-100 text-xs font-mono space-y-3"
+              >
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div className="flex items-start gap-2.5 min-w-0">
+                    <AlertCircle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" aria-hidden="true" />
+                    <div className="space-y-1 min-w-0">
+                      <div className="font-bold text-rose-200">OFFICER PERMISSION / AUTH MISMATCH</div>
+                      <div className="break-words text-rose-200/90">{protectedSyncError}</div>
+                    </div>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2 shrink-0">
+                    {protectedSyncDiag && (
+                      <button
+                        type="button"
+                        aria-expanded={showProtectedDiag}
+                        onClick={() => setShowProtectedDiag((prev) => !prev)}
+                        className="min-h-[36px] px-3 py-1.5 rounded-xl bg-black/35 hover:bg-black/55 border border-white/15 text-slate-200 font-bold cursor-pointer"
+                      >
+                        {showProtectedDiag ? 'Hide Diagnostics' : 'Diagnostics'}
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      disabled={isRetryingSync}
+                      onClick={handleRetryProtectedSync}
+                      className="min-h-[36px] px-3 py-1.5 rounded-xl bg-white/10 hover:bg-white/20 text-white font-bold flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                    >
+                      <RefreshCw className={`w-3.5 h-3.5 ${isRetryingSync ? 'animate-spin' : ''}`} aria-hidden="true" />
+                      <span>{isRetryingSync ? 'Syncing...' : 'Retry Sync'}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleLogout}
+                      className="min-h-[36px] px-3 py-1.5 rounded-xl bg-rose-500/30 hover:bg-rose-500/45 border border-rose-400/50 text-white font-bold cursor-pointer"
+                    >
+                      Sign Out &amp; Re-Login
+                    </button>
+                  </div>
+                </div>
+
+                {showProtectedDiag && protectedSyncDiag && (
+                  <div className="p-3 rounded-xl bg-black/55 border border-white/10 text-[11px] text-slate-200 space-y-1 break-all">
+                    <div><span className="text-slate-400">Failing Path &amp; Op:</span> <span className="text-[#FFD700]">{protectedSyncDiag.path} ({protectedSyncDiag.operation})</span></div>
+                    <div><span className="text-slate-400">Error Code &amp; Message:</span> <span className="text-rose-200">{protectedSyncDiag.code}: {protectedSyncDiag.message}</span></div>
+                    <div><span className="text-slate-400">Auth UID:</span> <span>{protectedSyncDiag.uid}</span></div>
+                    <div><span className="text-slate-400">Token Claim Email:</span> <span>{protectedSyncDiag.claimEmail}</span></div>
+                    <div><span className="text-slate-400">Token email_verified:</span> <span>{String(protectedSyncDiag.emailVerified)}</span></div>
+                    <div><span className="text-slate-400">Firebase Project ID:</span> <span>{protectedSyncDiag.projectId}</span></div>
+                  </div>
+                )}
+              </div>
+            )}
+
             {/* Navigation Tabs (Accessible, min 44px tap target) */}
             <div className="flex flex-wrap items-center justify-between gap-2 pb-4 mb-6 border-b border-white/10">
               <div className="flex flex-wrap items-center gap-2">
@@ -910,14 +1124,6 @@ export default function AdminPortal({ isOpen = true, onClose, onShowToast, stand
                   <span>Committees & Tracks ({tracks.length})</span>
                 </button>
               </div>
-
-              <button
-                onClick={handleResetDefaults}
-                className="min-h-[38px] px-3 py-1.5 rounded-xl bg-white/[0.02] hover:bg-rose-500/15 border border-white/10 hover:border-rose-500/30 text-slate-400 hover:text-rose-300 text-xs font-mono transition-all cursor-pointer"
-                title="Seed or restore factory default articles, members, and frames into Firestore"
-              >
-                Reset / Seed Factory Data
-              </button>
             </div>
 
             {/* TAB 0: EVENT CHECK-IN & QR SCANNER */}
@@ -929,7 +1135,11 @@ export default function AdminPortal({ isOpen = true, onClose, onShowToast, stand
                   </div>
                 }
               >
-                <EventCheckInTab session={session} onShowToast={onShowToast} />
+                <EventCheckInTab
+                  session={session}
+                  onShowToast={onShowToast}
+                  onForceReauth={handleLogout}
+                />
               </Suspense>
             )}
 
@@ -1379,12 +1589,13 @@ export default function AdminPortal({ isOpen = true, onClose, onShowToast, stand
                             </button>
                             <button
                               type="button"
+                              disabled={isAdminDestructiveLocked}
                               onClick={() => {
                                 cyberAudio.playClick();
                                 setFrameToDelete(f);
                               }}
                               aria-label={`Delete ${f.title} frame`}
-                              className="min-h-[44px] min-w-[44px] p-2 rounded-xl bg-rose-500/10 hover:bg-rose-500/20 text-rose-300 flex items-center justify-center transition-colors cursor-pointer"
+                              className="min-h-[44px] min-w-[44px] p-2 rounded-xl bg-rose-500/10 hover:bg-rose-500/20 text-rose-300 flex items-center justify-center transition-colors cursor-pointer disabled:opacity-40"
                             >
                               <Trash2 className="w-4 h-4" aria-hidden="true" />
                             </button>
@@ -1756,9 +1967,11 @@ export default function AdminPortal({ isOpen = true, onClose, onShowToast, stand
                             <Edit3 className="w-4 h-4" aria-hidden="true" />
                           </button>
                           <button
+                            type="button"
+                            disabled={isAdminDestructiveLocked}
                             onClick={() => handleDeleteArticle(art.id, art.title)}
                             aria-label={`Delete ${art.title}`}
-                            className="min-h-[44px] min-w-[44px] p-2 rounded-xl bg-rose-500/10 text-rose-300 hover:bg-rose-500/20 flex items-center justify-center transition-colors"
+                            className="min-h-[44px] min-w-[44px] p-2 rounded-xl bg-rose-500/10 text-rose-300 hover:bg-rose-500/20 flex items-center justify-center transition-colors cursor-pointer disabled:opacity-40"
                           >
                             <Trash2 className="w-4 h-4" aria-hidden="true" />
                           </button>
@@ -2054,9 +2267,11 @@ export default function AdminPortal({ isOpen = true, onClose, onShowToast, stand
                   <Edit3 className="w-4 h-4" aria-hidden="true" />
                 </button>
                 <button
+                  type="button"
+                  disabled={isAdminDestructiveLocked}
                   onClick={() => handleDeleteMember(m.id, m.name)}
                   aria-label={`Remove ${m.name}`}
-                  className="min-h-[44px] min-w-[44px] p-2 rounded-xl bg-rose-500/10 text-rose-300 hover:bg-rose-500/20 flex items-center justify-center transition-colors"
+                  className="min-h-[44px] min-w-[44px] p-2 rounded-xl bg-rose-500/10 text-rose-300 hover:bg-rose-500/20 flex items-center justify-center transition-colors cursor-pointer disabled:opacity-40"
                 >
                   <Trash2 className="w-4 h-4" aria-hidden="true" />
                 </button>
@@ -2074,6 +2289,13 @@ export default function AdminPortal({ isOpen = true, onClose, onShowToast, stand
 {
   activeTab === 'applications' && (
     <div className="space-y-6">
+      <div className="p-3.5 rounded-2xl bg-amber-500/10 border border-amber-400/35 text-xs font-mono text-amber-200 flex items-start gap-2.5">
+        <Archive className="w-4 h-4 text-[#FFD700] shrink-0 mt-0.5" aria-hidden="true" />
+        <span>
+          <strong className="text-[#FFD700]">Legacy Archive:</strong> New membership &amp; officership applications now go directly to Google Forms. Existing Firestore records remain viewable and archivable here; client deletion is disabled by Firestore rules (<code>allow delete: if false</code>) to protect archive history.
+        </span>
+      </div>
+
       {/* Header & Filter Controls */}
       <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 p-4 rounded-2xl bg-white/[0.02] border border-white/10">
         <div className="flex flex-wrap items-center gap-2">
@@ -2210,14 +2432,6 @@ export default function AdminPortal({ isOpen = true, onClose, onShowToast, stand
                       <span>ARCHIVE</span>
                     </button>
                   )}
-                  <button
-                    onClick={() => handleDeleteApp(app.id, app.fullName)}
-                    aria-label="Delete entry"
-                    className="px-3 py-1.5 rounded-xl bg-rose-500/10 hover:bg-rose-500/20 border border-rose-500/30 text-rose-300 text-xs font-mono flex items-center gap-1.5 transition-all cursor-pointer"
-                  >
-                    <Trash2 className="w-3.5 h-3.5" />
-                    <span>DELETE</span>
-                  </button>
                 </div>
               </div>
             );
@@ -2332,9 +2546,11 @@ export default function AdminPortal({ isOpen = true, onClose, onShowToast, stand
                   <Edit3 className="w-4 h-4" aria-hidden="true" />
                 </button>
                 <button
+                  type="button"
+                  disabled={isAdminDestructiveLocked}
                   onClick={() => handleDeleteTrack(t.id, t.name)}
                   aria-label={`Delete ${t.name}`}
-                  className="min-h-[40px] min-w-[40px] p-2 rounded-xl bg-rose-500/10 text-rose-300 hover:bg-rose-500/20 flex items-center justify-center transition-colors cursor-pointer"
+                  className="min-h-[40px] min-w-[40px] p-2 rounded-xl bg-rose-500/10 text-rose-300 hover:bg-rose-500/20 flex items-center justify-center transition-colors cursor-pointer disabled:opacity-40"
                 >
                   <Trash2 className="w-4 h-4" aria-hidden="true" />
                 </button>
@@ -2347,6 +2563,46 @@ export default function AdminPortal({ isOpen = true, onClose, onShowToast, stand
   )
 }
 
+            {/* Discreet Collapsible Maintenance & Factory Seed (Advanced) */}
+            <div className="mt-8 pt-4 border-t border-white/[0.08]">
+              <button
+                type="button"
+                aria-expanded={maintenanceOpen}
+                onClick={() => {
+                  cyberAudio.playClick();
+                  setMaintenanceOpen((prev) => !prev);
+                }}
+                className="text-[11px] font-mono text-slate-400 hover:text-amber-200 flex items-center gap-2 cursor-pointer"
+              >
+                <Settings className="w-3.5 h-3.5 text-slate-500" aria-hidden="true" />
+                <span>Maintenance &amp; Factory Seed (Advanced)</span>
+              </button>
+
+              {maintenanceOpen && (
+                <div className="mt-3 p-4 rounded-2xl bg-white/[0.02] border border-amber-500/25 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs font-mono">
+                  <div className="space-y-1 text-slate-300">
+                    <div className="font-bold text-amber-200">Public Collection Factory Seed</div>
+                    <p className="text-[11px] text-slate-400">
+                      Safely add missing default items to Articles, Officers, Frames, or Committees. Never touches <code>events</code>, <code>checkins</code>, <code>applications</code>, or <code>site_config</code>.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={isAdminDestructiveLocked}
+                    onClick={() => {
+                      cyberAudio.playClick();
+                      setSeedConfirmWord('');
+                      setOverwritePublicCollections(false);
+                      setSeedModalOpen(true);
+                    }}
+                    className="min-h-[38px] px-4 py-1.5 rounded-xl bg-amber-500/15 hover:bg-amber-500/25 border border-amber-400/40 text-amber-200 font-bold shrink-0 cursor-pointer disabled:opacity-40"
+                  >
+                    Open Factory Seed Options...
+                  </button>
+                </div>
+              )}
+            </div>
+
           </div >
         )}
       </div >
@@ -2354,13 +2610,8 @@ export default function AdminPortal({ isOpen = true, onClose, onShowToast, stand
     </div >
   );
 
-if (standalone) {
-  return (
+  const sharedConfirmModals = (
     <>
-      <div className="min-h-screen w-full px-3 sm:px-6 py-4 flex items-start justify-center">
-        {panelContent}
-      </div>
-
       {/* Frame Delete Confirmation Modal */}
       <ModalPortal
         isOpen={Boolean(frameToDelete)}
@@ -2392,7 +2643,7 @@ if (standalone) {
               </button>
               <button
                 type="button"
-                disabled={isDeletingFrame}
+                disabled={isDeletingFrame || Boolean(protectedSyncError)}
                 onClick={confirmDeleteFrame}
                 className="min-h-[40px] px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-mono font-bold cursor-pointer disabled:opacity-50"
               >
@@ -2402,17 +2653,172 @@ if (standalone) {
           </div>
         )}
       </ModalPortal>
+
+      {/* Shared Article / Officer / Track Delete Confirmation Modal */}
+      <ModalPortal
+        isOpen={Boolean(itemToDelete)}
+        onClose={() => { if (!isDeletingItem) setItemToDelete(null); }}
+        ariaLabelledBy="delete-item-modal-title"
+      >
+        {itemToDelete && (
+          <div className="w-full max-w-md rounded-2xl bg-[#110a1f]/95 border border-rose-500/35 p-5 sm:p-6 shadow-2xl space-y-4 font-mono">
+            <h4 id="delete-item-modal-title" className="text-sm font-bold text-white flex items-center gap-2">
+              <Trash2 className="w-4 h-4 text-rose-400 shrink-0" aria-hidden="true" />
+              <span>
+                {itemToDelete.kind === 'article'
+                  ? 'DELETE ARTICLE / EVENT?'
+                  : itemToDelete.kind === 'member'
+                    ? 'REMOVE OFFICER PROFILE?'
+                    : 'DELETE COMMITTEE TRACK?'}
+              </span>
+            </h4>
+            <p className="text-xs font-sans text-slate-300 leading-relaxed">
+              This removes <strong className="text-white">{itemToDelete.title}</strong> from the live website immediately.
+            </p>
+            {itemToDelete.cloudinaryNote && (
+              <p className="text-[11px] text-amber-300/90 bg-amber-500/10 border border-amber-500/25 rounded-xl p-3 leading-relaxed">
+                Note: Any old uploaded image file can be cleaned up manually in your Cloudinary Media Library if desired.
+              </p>
+            )}
+            <div className="flex items-center justify-end gap-2.5 pt-1">
+              <button
+                type="button"
+                disabled={isDeletingItem}
+                onClick={() => setItemToDelete(null)}
+                className="min-h-[40px] px-4 py-2 rounded-xl bg-white/[0.05] hover:bg-white/[0.1] border border-white/10 text-xs text-slate-300 cursor-pointer"
+              >
+                CANCEL
+              </button>
+              <button
+                type="button"
+                disabled={isDeletingItem || Boolean(protectedSyncError)}
+                onClick={confirmDeleteItem}
+                className="min-h-[40px] px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold cursor-pointer disabled:opacity-50"
+              >
+                {isDeletingItem ? 'REMOVING...' : 'CONFIRM DELETE'}
+              </button>
+            </div>
+          </div>
+        )}
+      </ModalPortal>
+
+      {/* Factory Seed / Maintenance Confirmation Modal */}
+      <ModalPortal
+        isOpen={seedModalOpen}
+        onClose={() => { if (!isSeedingFactory) setSeedModalOpen(false); }}
+        ariaLabelledBy="factory-seed-modal-title"
+      >
+        <div className="w-full max-w-md rounded-2xl bg-[#110a1f]/95 border border-amber-400/40 p-5 sm:p-6 shadow-2xl space-y-4 font-mono">
+          <div className="flex items-start justify-between gap-2">
+            <h4 id="factory-seed-modal-title" className="text-sm font-bold text-white flex items-center gap-2">
+              <Database className="w-4 h-4 text-[#FFD700] shrink-0" aria-hidden="true" />
+              <span>MAINTENANCE: FACTORY SEED</span>
+            </h4>
+            <button
+              type="button"
+              disabled={isSeedingFactory}
+              onClick={() => setSeedModalOpen(false)}
+              aria-label="Close factory seed modal"
+              className="w-8 h-8 rounded-full bg-white/[0.05] border border-white/10 text-slate-400 hover:text-white flex items-center justify-center cursor-pointer"
+            >
+              <X className="w-4 h-4" aria-hidden="true" />
+            </button>
+          </div>
+
+          <div className="p-3 rounded-xl bg-black/45 border border-white/10 text-[11px] text-slate-300 space-y-1.5 leading-relaxed">
+            <div>
+              Protected (NEVER touched): <code className="text-emerald-300">events</code>, <code className="text-emerald-300">checkins</code>, <code className="text-emerald-300">applications</code>, <code className="text-emerald-300">site_config</code>.
+            </div>
+            <div>
+              Default mode adds missing factory items only to <code>codx_articles</code>, <code>codx_officers</code>, <code>frames</code>, and <code>codx_committees</code> (0 deletes, 0 overwrites).
+            </div>
+          </div>
+
+          <label className="flex items-start gap-2.5 p-3 rounded-xl bg-rose-500/10 border border-rose-500/30 text-[11px] text-rose-200 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={overwritePublicCollections}
+              onChange={(e) => {
+                setOverwritePublicCollections(e.target.checked);
+                setSeedConfirmWord('');
+              }}
+              className="mt-0.5"
+            />
+            <span>
+              <strong>Destructive Overwrite:</strong> Replace all existing docs in the 4 public display collections with factory defaults (leaves events, check-ins, applications, and site_config untouched).
+            </span>
+          </label>
+
+          <div className="space-y-1.5 text-xs">
+            <label htmlFor="seed-confirm-word" className="text-slate-300 block">
+              Type <strong className="text-[#FFD700]">{requiredSeedWord}</strong> to enable:
+            </label>
+            <input
+              id="seed-confirm-word"
+              type="text"
+              autoComplete="off"
+              value={seedConfirmWord}
+              onChange={(e) => setSeedConfirmWord(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') e.preventDefault();
+              }}
+              placeholder={requiredSeedWord}
+              className="glass-input w-full px-3 py-2.5 rounded-xl min-h-[42px]"
+            />
+          </div>
+
+          <div className="flex items-center justify-end gap-2.5 pt-1">
+            <button
+              type="button"
+              disabled={isSeedingFactory}
+              onClick={() => setSeedModalOpen(false)}
+              className="min-h-[40px] px-4 py-2 rounded-xl bg-white/[0.05] hover:bg-white/[0.1] border border-white/10 text-xs text-slate-300 cursor-pointer"
+            >
+              CANCEL
+            </button>
+            <button
+              type="button"
+              disabled={isAdminDestructiveLocked || seedConfirmWord.trim().toUpperCase() !== requiredSeedWord}
+              onClick={handleConfirmFactorySeed}
+              className={`min-h-[40px] px-4 py-2 rounded-xl text-xs font-bold cursor-pointer disabled:opacity-40 ${
+                overwritePublicCollections
+                  ? 'bg-rose-600 hover:bg-rose-500 text-white'
+                  : 'bg-[#FFD700] hover:bg-[#ffe44d] text-[#0a0414]'
+              }`}
+            >
+              {isSeedingFactory
+                ? 'SEEDING...'
+                : overwritePublicCollections
+                  ? 'OVERWRITE PUBLIC COLLECTIONS'
+                  : 'ADD MISSING ITEMS'}
+            </button>
+          </div>
+        </div>
+      </ModalPortal>
+    </>
+  );
+
+if (standalone) {
+  return (
+    <>
+      <div className="min-h-screen w-full px-3 sm:px-6 py-4 flex items-start justify-center">
+        {panelContent}
+      </div>
+      {sharedConfirmModals}
     </>
   );
 }
 
 return (
-  <ModalPortal
-    isOpen={isOpen}
-    onClose={onClose}
-    ariaLabelledBy="admin-modal-title"
-  >
-    {panelContent}
-  </ModalPortal>
+  <>
+    <ModalPortal
+      isOpen={isOpen}
+      onClose={onClose}
+      ariaLabelledBy="admin-modal-title"
+    >
+      {panelContent}
+    </ModalPortal>
+    {sharedConfirmModals}
+  </>
 );
 }

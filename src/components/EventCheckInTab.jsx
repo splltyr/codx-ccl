@@ -45,7 +45,7 @@ import {
   exportAttendanceXlsx
 } from '../admin/attendanceExport';
 
-export default function EventCheckInTab({ session, onShowToast }) {
+export default function EventCheckInTab({ session, onShowToast, onForceReauth }) {
   // Multi-event manager & public banner state
   const [eventsList, setEventsList] = useState(() => firebaseData.getLocalEventsList());
   const [activeEventBanner, setActiveEventBanner] = useState(() => firebaseData.getLocalActiveEvent());
@@ -61,14 +61,15 @@ export default function EventCheckInTab({ session, onShowToast }) {
     title: '',
     dateLabel: '',
     venue: '',
-    status: 'active',
-    unlockIdEdit: false
+    status: 'active'
   });
   const [idTouchedManually, setIdTouchedManually] = useState(false);
   const [eventModalError, setEventModalError] = useState('');
 
-  // Delete Confirmation Modal state
+  // Two-step Event Delete Modal states (Step 1: Archive confirm, Step 2: Typed Event ID permanent delete)
+  const [archiveConfirmEvent, setArchiveConfirmEvent] = useState(null); // { event, viaDelete: boolean }
   const [deleteTargetEvent, setDeleteTargetEvent] = useState(null);
+  const [deleteConfirmInput, setDeleteConfirmInput] = useState('');
 
   // Scanner & Check-In Entry Mode ('manual' default | 'raw')
   const [entryMode, setEntryMode] = useState('manual');
@@ -110,7 +111,10 @@ export default function EventCheckInTab({ session, onShowToast }) {
   const [isLoadingAttendance, setIsLoadingAttendance] = useState(true);
   const [isManualSyncing, setIsManualSyncing] = useState(false);
   const [syncError, setSyncError] = useState('');
+  const [syncDiag, setSyncDiag] = useState(null);
+  const [showSyncDiag, setShowSyncDiag] = useState(false);
   const [lastServerSyncAt, setLastServerSyncAt] = useState(null);
+  const [listenerEpoch, setListenerEpoch] = useState(0);
 
   const [isOnline, setIsOnline] = useState(
     () => (typeof navigator !== 'undefined' ? navigator.onLine : true)
@@ -131,7 +135,14 @@ export default function EventCheckInTab({ session, onShowToast }) {
   const checkInsRef = useRef([]);
   const isPausedRef = useRef(isListPaused);
   const selectedEventIdRef = useRef(selectedEventId);
+  const isSyncingRef = useRef(false);
+  const lastManualSyncAtRef = useRef(0);
+  const syncErrorRef = useRef('');
   const scannerRegionId = 'codx-qr-reader-region';
+
+  useEffect(() => {
+    syncErrorRef.current = syncError;
+  }, [syncError]);
 
   useEffect(() => {
     checkInsRef.current = checkIns;
@@ -176,16 +187,35 @@ export default function EventCheckInTab({ session, onShowToast }) {
 
       if (res.error) {
         setSyncError(`${res.error.code || 'sync-error'}: ${res.error.message || 'Could not refresh event list.'}`);
+        setSyncDiag(
+          res.diagnostics || res.error?.diagnostics || (await firebaseData.buildSafeAuthDiagnostics({
+            path: 'events',
+            operation: 'getDocsFromServer (list)',
+            error: res.error
+          }))
+        );
+      } else if (!res.fromCache) {
+        setSyncError('');
+        setSyncDiag(null);
+        setShowSyncDiag(false);
+        setLastServerSyncAt(Date.now());
       }
     } catch (err) {
       setSyncError(`${err?.code || 'sync-error'}: ${err?.message || 'Failed to load events.'}`);
+      setSyncDiag(
+        err?.diagnostics || (await firebaseData.buildSafeAuthDiagnostics({
+          path: 'events',
+          operation: 'loadEventsFromServer',
+          error: err
+        }))
+      );
     } finally {
       setIsLoadingEvents(false);
     }
   }, []);
 
   useEffect(() => {
-    if (!session) return undefined;
+    if (!session?.email || !firebaseData.isAuthorizedAdmin()) return undefined;
     let cancelled = false;
     Promise.resolve().then(() => {
       if (!cancelled) loadEventsFromServer(false);
@@ -207,40 +237,80 @@ export default function EventCheckInTab({ session, onShowToast }) {
     };
   }, [session, loadEventsFromServer]);
 
-  // Manual & Wake-Up server refresh of check-ins (handles iOS/Android backgrounded tabs & Wi-Fi reconnect)
-  const triggerServerCheckInRefresh = useCallback(async (targetEventId = selectedEventIdRef.current, includeEvents = false) => {
-    if (!session || !targetEventId) return;
+  // Unified server-first sync for Sync Now, Retry Sync, reconnect & wake-up events.
+  // Works even when selectedEventId is empty and always resets isManualSyncing in finally.
+  const handleForceServerSync = useCallback(async ({ isAutoWake = false } = {}) => {
+    if (!session?.email || !firebaseData.isAuthorizedAdmin()) {
+      setSyncError('unauthenticated: Auth expired or unauthorized - click Re-Login to sign in as CODXADMIN.');
+      return;
+    }
+    if (isSyncingRef.current) return;
+    if (!isAutoWake && Date.now() - lastManualSyncAtRef.current < 2000) {
+      if (onShowToast) onShowToast('Already synced a moment ago - please wait 2 seconds.');
+      return;
+    }
+
+    isSyncingRef.current = true;
+    if (!isAutoWake) lastManualSyncAtRef.current = Date.now();
     setIsManualSyncing(true);
-    setSyncError('');
+
     try {
-      if (includeEvents) {
-        await loadEventsFromServer(true);
+      const hadAuthErr = /permission-denied|unauthenticated/i.test(syncErrorRef.current);
+      const res = await firebaseData.forceSyncFromServer({
+        selectedEventId: selectedEventIdRef.current,
+        forceTokenRefresh: hadAuthErr
+      });
+      setEventsList(res.events || []);
+      if (res.activeEvent) setActiveEventBanner(res.activeEvent);
+      if (res.checkinOptions) {
+        setCheckinOptions(res.checkinOptions);
+        setManualCourse((prev) => (prev && (prev === '__OTHER__' || res.checkinOptions.courses.includes(prev)) ? prev : res.checkinOptions.courses[0] || '__OTHER__'));
+        setManualBlock((prev) => (prev && (prev === '__OTHER__' || res.checkinOptions.blocks.includes(prev)) ? prev : res.checkinOptions.blocks[0] || '__OTHER__'));
       }
-      const res = await firebaseData.fetchEventCheckInsFromServer(targetEventId);
-      if (selectedEventIdRef.current === targetEventId) {
-        setCheckIns(res.items || []);
-        setLastServerSyncAt(res.syncedAt);
-        setSyncMeta((prev) => ({
-          ...prev,
-          fromCache: false,
-          hasPendingWrites: false,
-          pendingCount: 0
-        }));
+      setSelectedEventId(res.resolvedEventId || '');
+      setCheckIns(res.checkIns || []);
+      setLastServerSyncAt(res.syncedAt);
+      setSyncMeta({
+        fromCache: false,
+        hasPendingWrites: false,
+        pendingCount: 0
+      });
+      refreshWal(res.resolvedEventId || '');
+      setSyncError('');
+      setSyncDiag(null);
+      setShowSyncDiag(false);
+      setListenerEpoch((n) => n + 1);
+      if (!isAutoWake && onShowToast) {
+        onShowToast(
+          res.resolvedEventId
+            ? `Synced just now - ${(res.checkIns || []).length} attendee(s) loaded from server.`
+            : `Synced just now - ${(res.events || []).length} event(s) loaded from server.`
+        );
       }
     } catch (err) {
-      setSyncError(`${err?.code || 'sync-error'}: ${err?.message || 'Server sync failed.'}`);
+      const code = err?.code || 'sync-error';
+      const msg = err?.message || 'Could not reach Cloud Firestore server.';
+      setSyncError(`${code}: ${msg}`);
+      setSyncDiag(
+        err?.diagnostics || (await firebaseData.buildSafeAuthDiagnostics({
+          path: selectedEventIdRef.current ? `events/${selectedEventIdRef.current}/checkins` : 'events',
+          operation: 'forceSyncFromServer',
+          error: err
+        }))
+      );
     } finally {
+      isSyncingRef.current = false;
       setIsManualSyncing(false);
     }
-  }, [session, loadEventsFromServer]);
+  }, [session, refreshWal, onShowToast]);
 
   useEffect(() => {
     const handleOnline = async () => {
       setIsOnline(true);
       const synced = await firebaseData.flushPendingWal(selectedEventIdRef.current);
       refreshWal(selectedEventIdRef.current);
-      if (!isPausedRef.current && selectedEventIdRef.current) {
-        await triggerServerCheckInRefresh(selectedEventIdRef.current, true);
+      if (!isPausedRef.current) {
+        await handleForceServerSync({ isAutoWake: true });
       }
       if (synced > 0 && onShowToast) {
         onShowToast(`Connection restored: synced ${synced} queued check-in(s).`);
@@ -252,10 +322,9 @@ export default function EventCheckInTab({ session, onShowToast }) {
       if (
         document.visibilityState === 'visible' &&
         navigator.onLine &&
-        !isPausedRef.current &&
-        selectedEventIdRef.current
+        !isPausedRef.current
       ) {
-        triggerServerCheckInRefresh(selectedEventIdRef.current, true);
+        handleForceServerSync({ isAutoWake: true });
       }
     };
 
@@ -267,7 +336,7 @@ export default function EventCheckInTab({ session, onShowToast }) {
       window.removeEventListener('offline', handleOffline);
       document.removeEventListener('visibilitychange', handleVisibility);
     };
-  }, [refreshWal, triggerServerCheckInRefresh, onShowToast]);
+  }, [refreshWal, handleForceServerSync, onShowToast]);
 
   // Real-time Attendance Listener strictly bound to saved selectedEventId
   useEffect(() => {
@@ -277,9 +346,9 @@ export default function EventCheckInTab({ session, onShowToast }) {
       setCourseFilter('ALL');
     }, 0);
 
-    if (!selectedEventId || !session || isListPaused) {
+    if (!selectedEventId || !session?.email || !firebaseData.isAuthorizedAdmin() || isListPaused) {
       const resetTimer = setTimeout(() => {
-        if (!selectedEventId || !session) setCheckIns([]);
+        if (!selectedEventId || !session?.email || !firebaseData.isAuthorizedAdmin()) setCheckIns([]);
         setIsLoadingAttendance(false);
       }, 0);
       return () => {
@@ -291,6 +360,8 @@ export default function EventCheckInTab({ session, onShowToast }) {
     const loadStartTimer = setTimeout(() => {
       setIsLoadingAttendance(true);
       setSyncError('');
+      setSyncDiag(null);
+      setShowSyncDiag(false);
     }, 0);
 
     const unsub = firebaseData.subscribeEventCheckIns(
@@ -299,9 +370,10 @@ export default function EventCheckInTab({ session, onShowToast }) {
         setCheckIns(rows || []);
         setIsLoadingAttendance(false);
       },
-      (err) => {
+      (err, diag) => {
         setIsLoadingAttendance(false);
         setSyncError(`${err?.code || 'listener-error'}: ${err?.message || 'Live listener disconnected.'}`);
+        setSyncDiag(diag || err?.diagnostics || null);
       },
       (meta) => {
         setSyncMeta(meta);
@@ -316,7 +388,7 @@ export default function EventCheckInTab({ session, onShowToast }) {
       clearTimeout(loadStartTimer);
       if (typeof unsub === 'function') unsub();
     };
-  }, [isListPaused, selectedEventId, session, refreshWal]);
+  }, [isListPaused, selectedEventId, session, refreshWal, listenerEpoch]);
 
   const stopCameraHardware = async () => {
     const instance = scannerInstanceRef.current;
@@ -590,8 +662,7 @@ export default function EventCheckInTab({ session, onShowToast }) {
       title: '',
       dateLabel: '',
       venue: '',
-      status: 'active',
-      unlockIdEdit: false
+      status: 'active'
     });
     setEventModalState({ open: true, mode: 'create', originalId: '' });
   };
@@ -605,8 +676,7 @@ export default function EventCheckInTab({ session, onShowToast }) {
       title: ev.title || '',
       dateLabel: ev.dateLabel || '',
       venue: ev.venue || '',
-      status: ev.status || 'active',
-      unlockIdEdit: false
+      status: ev.status || 'active'
     });
     setEventModalState({ open: true, mode: 'edit', originalId: ev.id });
   };
@@ -682,38 +752,77 @@ export default function EventCheckInTab({ session, onShowToast }) {
       }
     } catch (err) {
       setSyncError(`${err?.code || 'banner-error'}: ${err?.message || 'Could not update public banner.'}`);
+      setSyncDiag(
+        err?.diagnostics || (await firebaseData.buildSafeAuthDiagnostics({
+          path: 'site_config/active_event',
+          operation: 'setDoc (merge)',
+          error: err
+        }))
+      );
     } finally {
       setIsMutatingEvent(false);
     }
   };
 
-  const handleToggleArchive = async (ev) => {
-    if (isMutatingEvent || !ev) return;
-    const nextStatus = ev.status === 'archived' ? 'active' : 'archived';
+  const isDestructiveLocked = Boolean(isMutatingEvent || isLoadingEvents || isManualSyncing || syncError);
+
+  const handleConfirmArchiveEvent = async () => {
+    if (isDestructiveLocked || !archiveConfirmEvent?.event) return;
+    const { event: ev, viaDelete } = archiveConfirmEvent;
     cyberAudio.playClick();
     setIsMutatingEvent(true);
     try {
-      const updatedList = await firebaseData.setEventArchiveStatus(ev, nextStatus);
+      const updatedList = await firebaseData.setEventArchiveStatus(ev, 'archived', { viaDelete });
       setEventsList(updatedList);
-      if (nextStatus === 'archived' && activeEventBanner?.id === ev.id && activeEventBanner?.active) {
+      if (activeEventBanner?.id === ev.id && activeEventBanner?.active) {
         setActiveEventBanner((prev) => ({ ...prev, active: false }));
       }
+      setArchiveConfirmEvent(null);
       if (onShowToast) {
-        onShowToast(
-          nextStatus === 'archived'
-            ? `Archived "${ev.title}" (public banner turned OFF if it was live).`
-            : `Restored "${ev.title}" to Active events.`
-        );
+        onShowToast(`Moved "${ev.title}" to Archived. All check-ins remain untouched.`);
       }
     } catch (err) {
-      setSyncError(`${err?.code || 'archive-error'}: ${err?.message || 'Could not update event status.'}`);
+      setSyncError(`${err?.code || 'archive-error'}: ${err?.message || 'Could not archive event.'}`);
+      setSyncDiag(
+        err?.diagnostics || (await firebaseData.buildSafeAuthDiagnostics({
+          path: `events/${ev.id}`,
+          operation: 'setDoc (archive)',
+          error: err
+        }))
+      );
+    } finally {
+      setIsMutatingEvent(false);
+    }
+  };
+
+  const handleRestoreArchivedEvent = async (ev) => {
+    if (isDestructiveLocked || !ev) return;
+    cyberAudio.playClick();
+    setIsMutatingEvent(true);
+    try {
+      const updatedList = await firebaseData.setEventArchiveStatus(ev, 'active');
+      setEventsList(updatedList);
+      setEventsFilter('active');
+      if (onShowToast) {
+        onShowToast(`Restored "${ev.title}" to Active & Draft events.`);
+      }
+    } catch (err) {
+      setSyncError(`${err?.code || 'restore-error'}: ${err?.message || 'Could not restore event.'}`);
+      setSyncDiag(
+        err?.diagnostics || (await firebaseData.buildSafeAuthDiagnostics({
+          path: `events/${ev.id}`,
+          operation: 'setDoc (restore)',
+          error: err
+        }))
+      );
     } finally {
       setIsMutatingEvent(false);
     }
   };
 
   const handleConfirmDeleteEvent = async () => {
-    if (isMutatingEvent || !deleteTargetEvent) return;
+    if (isDestructiveLocked || !deleteTargetEvent) return;
+    if (deleteConfirmInput.trim() !== deleteTargetEvent.id) return;
     const target = deleteTargetEvent;
     cyberAudio.playClick();
     setIsMutatingEvent(true);
@@ -729,11 +838,19 @@ export default function EventCheckInTab({ session, onShowToast }) {
         if (!nextEv) stopCamera();
       }
       setDeleteTargetEvent(null);
+      setDeleteConfirmInput('');
       if (onShowToast) {
-        onShowToast(`Removed "${target.title}" from the dashboard events list.`);
+        onShowToast(`Permanently removed "${target.title}" from the dashboard list.`);
       }
     } catch (err) {
       setSyncError(`${err?.code || 'delete-error'}: ${err?.message || 'Could not delete event.'}`);
+      setSyncDiag(
+        err?.diagnostics || (await firebaseData.buildSafeAuthDiagnostics({
+          path: `events/${target.id}`,
+          operation: 'deleteDoc',
+          error: err
+        }))
+      );
     } finally {
       setIsMutatingEvent(false);
     }
@@ -965,6 +1082,20 @@ export default function EventCheckInTab({ session, onShowToast }) {
             )}
           </span>
 
+          <button
+            type="button"
+            disabled={isManualSyncing}
+            onClick={() => {
+              cyberAudio.playClick();
+              handleForceServerSync({ isAutoWake: false });
+            }}
+            className="px-2.5 py-1 rounded-lg bg-white/[0.06] hover:bg-white/[0.12] border border-white/15 text-slate-200 hover:text-[#FFD700] flex items-center gap-1 cursor-pointer disabled:opacity-50"
+            title="Force fresh server sync from Cloud Firestore"
+          >
+            <RefreshCw className={`w-3 h-3 text-[#FFD700] ${isManualSyncing ? 'animate-spin' : ''}`} aria-hidden="true" />
+            <span>{isManualSyncing ? 'Syncing...' : 'Sync Now'}</span>
+          </button>
+
           {pendingWalCount > 0 && isOnline && (
             <button
               type="button"
@@ -988,18 +1119,64 @@ export default function EventCheckInTab({ session, onShowToast }) {
       </div>
 
       {syncError && (
-        <div role="alert" className="p-3 rounded-xl bg-rose-500/15 border border-rose-500/40 text-rose-200 text-xs font-mono flex items-center justify-between gap-3">
-          <div className="flex items-center gap-2 min-w-0">
-            <AlertCircle className="w-4 h-4 text-rose-400 shrink-0" aria-hidden="true" />
-            <span className="truncate" title={syncError}>{syncError}</span>
+        <div role="alert" className="p-3.5 rounded-xl bg-rose-500/15 border border-rose-500/40 text-rose-200 text-xs font-mono space-y-2.5">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="flex items-start gap-2 min-w-0">
+              <AlertCircle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" aria-hidden="true" />
+              <div className="min-w-0 space-y-1">
+                <div className="break-words">{syncError}</div>
+                {syncError.includes('permission-denied') && (
+                  <div className="text-[11px] text-rose-200/80">
+                    Signed in as: <strong>{session?.email || 'none'}</strong>. Firestore requires UID <code>NvFkQjnn7MPEJT5rXUjUvpF9Fhb2</code> or email <code>codxadmin@codx-fb513.web.app</code>.
+                  </div>
+                )}
+              </div>
+            </div>
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              {syncDiag && (
+                <button
+                  type="button"
+                  aria-expanded={showSyncDiag}
+                  onClick={() => setShowSyncDiag((prev) => !prev)}
+                  className="px-2.5 py-1 rounded-lg bg-black/35 hover:bg-black/55 border border-white/15 text-slate-200 font-bold cursor-pointer"
+                >
+                  {showSyncDiag ? 'Hide Diagnostics' : 'Diagnostics'}
+                </button>
+              )}
+              {syncError.includes('permission-denied') && onForceReauth && (
+                <button
+                  type="button"
+                  onClick={onForceReauth}
+                  className="px-2.5 py-1 rounded-lg bg-white/10 hover:bg-white/20 text-white font-bold cursor-pointer"
+                >
+                  Re-Login
+                </button>
+              )}
+              <button
+                type="button"
+                disabled={isManualSyncing}
+                onClick={() => {
+                  cyberAudio.playClick();
+                  handleForceServerSync({ isAutoWake: false });
+                }}
+                className="px-2.5 py-1 rounded-lg bg-rose-500/25 hover:bg-rose-500/35 text-white font-bold cursor-pointer disabled:opacity-50 flex items-center gap-1.5"
+              >
+                <RefreshCw className={`w-3 h-3 ${isManualSyncing ? 'animate-spin' : ''}`} aria-hidden="true" />
+                <span>{isManualSyncing ? 'Syncing...' : 'Retry Sync'}</span>
+              </button>
+            </div>
           </div>
-          <button
-            type="button"
-            onClick={() => triggerServerCheckInRefresh(selectedEventId, true)}
-            className="px-2.5 py-1 rounded-lg bg-rose-500/25 hover:bg-rose-500/35 text-white font-bold shrink-0 cursor-pointer"
-          >
-            Retry Sync
-          </button>
+
+          {showSyncDiag && syncDiag && (
+            <div className="p-3 rounded-xl bg-black/55 border border-white/10 text-[11px] text-slate-200 space-y-1 break-all">
+              <div><span className="text-slate-400">Failing Path &amp; Op:</span> <span className="text-[#FFD700]">{syncDiag.path} ({syncDiag.operation})</span></div>
+              <div><span className="text-slate-400">Error Code &amp; Message:</span> <span className="text-rose-200">{syncDiag.code}: {syncDiag.message}</span></div>
+              <div><span className="text-slate-400">Auth UID:</span> <span>{syncDiag.uid}</span></div>
+              <div><span className="text-slate-400">Token Claim Email:</span> <span>{syncDiag.claimEmail}</span></div>
+              <div><span className="text-slate-400">Token email_verified:</span> <span>{String(syncDiag.emailVerified)}</span></div>
+              <div><span className="text-slate-400">Firebase Project ID:</span> <span>{syncDiag.projectId}</span></div>
+            </div>
+          )}
         </div>
       )}
 
@@ -1167,9 +1344,10 @@ export default function EventCheckInTab({ session, onShowToast }) {
                     {!isArchived && (
                       <button
                         type="button"
-                        disabled={isMutatingEvent}
+                        disabled={isDestructiveLocked}
+                        title={syncError ? 'Resolve Sync Error before changing banner status' : undefined}
                         onClick={() => handleToggleBannerLive(ev)}
-                        className={`min-h-[32px] px-2.5 py-1 rounded-lg font-bold border flex items-center gap-1 cursor-pointer ${
+                        className={`min-h-[32px] px-2.5 py-1 rounded-lg font-bold border flex items-center gap-1 cursor-pointer disabled:opacity-50 ${
                           isLiveBanner
                             ? 'bg-emerald-500/20 border-emerald-400/50 text-emerald-200 hover:bg-emerald-500/30'
                             : 'bg-white/[0.04] border-white/15 text-slate-200 hover:border-[#FFD700]/50 hover:text-[#FFD700]'
@@ -1189,29 +1367,67 @@ export default function EventCheckInTab({ session, onShowToast }) {
                       <span>Edit</span>
                     </button>
 
-                    <button
-                      type="button"
-                      disabled={isMutatingEvent}
-                      onClick={() => handleToggleArchive(ev)}
-                      className="min-h-[32px] px-2.5 py-1 rounded-lg bg-white/[0.04] hover:bg-white/[0.1] border border-white/10 text-slate-300 hover:text-amber-200 flex items-center gap-1 cursor-pointer"
-                    >
-                      {isArchived ? <RotateCcw className="w-3 h-3" aria-hidden="true" /> : <Archive className="w-3 h-3" aria-hidden="true" />}
-                      <span>{isArchived ? 'Restore' : 'Archive'}</span>
-                    </button>
+                    {!isArchived ? (
+                      <>
+                        <button
+                          type="button"
+                          disabled={isDestructiveLocked}
+                          title={syncError ? 'Resolve Sync Error before archiving' : undefined}
+                          onClick={() => {
+                            cyberAudio.playClick();
+                            setArchiveConfirmEvent({ event: ev, viaDelete: false });
+                          }}
+                          className="min-h-[32px] px-2.5 py-1 rounded-lg bg-white/[0.04] hover:bg-white/[0.1] border border-white/10 text-slate-300 hover:text-amber-200 flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                        >
+                          <Archive className="w-3 h-3" aria-hidden="true" />
+                          <span>Archive</span>
+                        </button>
 
-                    <button
-                      type="button"
-                      disabled={isMutatingEvent}
-                      onClick={() => {
-                        cyberAudio.playClick();
-                        setDeleteTargetEvent(ev);
-                      }}
-                      aria-label={`Delete ${ev.title}`}
-                      className="min-h-[32px] px-2.5 py-1 rounded-lg bg-rose-500/10 hover:bg-rose-500/25 border border-rose-500/30 text-rose-300 flex items-center gap-1 cursor-pointer ml-auto"
-                    >
-                      <Trash2 className="w-3 h-3" aria-hidden="true" />
-                      <span>Delete</span>
-                    </button>
+                        <button
+                          type="button"
+                          disabled={isDestructiveLocked}
+                          title={syncError ? 'Resolve Sync Error before archiving/deleting' : 'Step 1 of 2: Moves event to Archived (does not permanently delete)'}
+                          onClick={() => {
+                            cyberAudio.playClick();
+                            setArchiveConfirmEvent({ event: ev, viaDelete: true });
+                          }}
+                          aria-label={`Archive and prepare delete for ${ev.title}`}
+                          className="min-h-[32px] px-2.5 py-1 rounded-lg bg-amber-500/10 hover:bg-amber-500/20 border border-amber-400/35 text-amber-200 flex items-center gap-1 cursor-pointer ml-auto disabled:opacity-50"
+                        >
+                          <Archive className="w-3 h-3" aria-hidden="true" />
+                          <span>Delete</span>
+                        </button>
+                      </>
+                    ) : (
+                      <>
+                        <button
+                          type="button"
+                          disabled={isDestructiveLocked}
+                          title={syncError ? 'Resolve Sync Error before restoring' : undefined}
+                          onClick={() => handleRestoreArchivedEvent(ev)}
+                          className="min-h-[32px] px-2.5 py-1 rounded-lg bg-emerald-500/10 hover:bg-emerald-500/20 border border-emerald-400/35 text-emerald-200 flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                        >
+                          <RotateCcw className="w-3 h-3" aria-hidden="true" />
+                          <span>Restore</span>
+                        </button>
+
+                        <button
+                          type="button"
+                          disabled={isDestructiveLocked}
+                          title={syncError ? 'Resolve Sync Error before deleting permanently' : 'Step 2 of 2: Permanently remove archived event listing'}
+                          onClick={() => {
+                            cyberAudio.playClick();
+                            setDeleteConfirmInput('');
+                            setDeleteTargetEvent(ev);
+                          }}
+                          aria-label={`Delete permanently ${ev.title}`}
+                          className="min-h-[32px] px-2.5 py-1 rounded-lg bg-rose-500/10 hover:bg-rose-500/25 border border-rose-500/35 text-rose-300 flex items-center gap-1 cursor-pointer ml-auto disabled:opacity-50"
+                        >
+                          <Trash2 className="w-3 h-3" aria-hidden="true" />
+                          <span>Delete Permanently</span>
+                        </button>
+                      </>
+                    )}
                   </div>
                 </div>
               );
@@ -1634,10 +1850,10 @@ export default function EventCheckInTab({ session, onShowToast }) {
 
                         <button
                           type="button"
-                          disabled={isManualSyncing || !selectedEventId}
+                          disabled={isManualSyncing}
                           onClick={() => {
                             cyberAudio.playClick();
-                            triggerServerCheckInRefresh(selectedEventId, true);
+                            handleForceServerSync({ isAutoWake: false });
                           }}
                           className="min-h-[38px] px-3 py-1.5 rounded-xl bg-white/[0.04] hover:bg-white/[0.1] border border-white/15 text-slate-200 hover:text-[#FFD700] font-mono text-xs font-bold flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
                         >
@@ -1915,21 +2131,14 @@ export default function EventCheckInTab({ session, onShowToast }) {
               <div className="flex items-center justify-between mb-1">
                 <label htmlFor="modal-ev-id" className="text-slate-300">EVENT ID (DOC SLUG) *</label>
                 {eventModalState.mode === 'edit' && (
-                  <label className="inline-flex items-center gap-1.5 text-[10px] text-amber-300 cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={eventModalForm.unlockIdEdit}
-                      onChange={(e) => setEventModalForm((prev) => ({ ...prev, unlockIdEdit: e.target.checked }))}
-                    />
-                    <span>Unlock ID rename</span>
-                  </label>
+                  <span className="text-[10px] text-purple-300 font-semibold">LOCKED</span>
                 )}
               </div>
               <input
                 id="modal-ev-id"
                 type="text"
                 required
-                disabled={eventModalState.mode === 'edit' && !eventModalForm.unlockIdEdit}
+                disabled={eventModalState.mode === 'edit'}
                 value={eventModalForm.id}
                 onChange={(e) => {
                   setIdTouchedManually(true);
@@ -1938,9 +2147,9 @@ export default function EventCheckInTab({ session, onShowToast }) {
                 placeholder="codx-general-assembly-2026"
                 className="glass-input w-full px-3.5 py-2.5 rounded-xl min-h-[42px] disabled:opacity-60"
               />
-              {eventModalState.mode === 'edit' && eventModalForm.unlockIdEdit && (
-                <p className="text-[10px] text-amber-300 mt-1">
-                  Warning: Existing check-in rows live under the old Event ID. Renaming creates a separate slug without moving past scans.
+              {eventModalState.mode === 'edit' && (
+                <p className="text-[10px] text-slate-400 mt-1">
+                  Event ID slug is locked after creation so recorded check-ins are never orphaned.
                 </p>
               )}
             </div>
@@ -1993,10 +2202,82 @@ export default function EventCheckInTab({ session, onShowToast }) {
         </div>
       </ModalPortal>
 
-      {/* MODAL 2: DELETE EVENT CONFIRMATION */}
+      {/* MODAL 2A: STEP 1 ARCHIVE EVENT CONFIRMATION (Active -> Archived, never deletes) */}
+      <ModalPortal
+        isOpen={Boolean(archiveConfirmEvent)}
+        onClose={() => { if (!isMutatingEvent) setArchiveConfirmEvent(null); }}
+        ariaLabelledBy="archive-event-heading"
+      >
+        {archiveConfirmEvent?.event && (
+          <div className="glass-panel max-w-md w-full p-6 rounded-3xl border border-amber-400/45 bg-[#0c0618]/98 shadow-2xl space-y-4 font-mono">
+            <div className="flex items-start justify-between gap-3">
+              <div className="flex items-center gap-2.5">
+                <div className="w-10 h-10 rounded-xl bg-amber-500/20 border border-amber-400/40 flex items-center justify-center text-[#FFD700] shrink-0">
+                  <Archive className="w-5 h-5" aria-hidden="true" />
+                </div>
+                <div>
+                  <h3 id="archive-event-heading" className="font-['Space_Grotesk'] font-bold text-base text-white">
+                    {archiveConfirmEvent.viaDelete ? 'Step 1 of 2: Move to Archived?' : 'Archive This Event?'}
+                  </h3>
+                  <div className="text-[11px] text-amber-300">{archiveConfirmEvent.event.id}</div>
+                </div>
+              </div>
+              <button
+                type="button"
+                disabled={isMutatingEvent}
+                onClick={() => setArchiveConfirmEvent(null)}
+                aria-label="Cancel archive"
+                className="w-9 h-9 rounded-full bg-white/[0.05] border border-white/10 text-slate-400 hover:text-white flex items-center justify-center cursor-pointer"
+              >
+                <X className="w-4 h-4" aria-hidden="true" />
+              </button>
+            </div>
+
+            <div className="p-3.5 rounded-xl bg-black/50 border border-white/10 text-xs text-slate-200 space-y-2">
+              <div>
+                Event: <strong className="text-[#FFD700]">{archiveConfirmEvent.event.title}</strong>
+              </div>
+              <p className="text-[11px] text-slate-300 leading-relaxed">
+                This moves the event to Archived on the server (it will NOT be permanently deleted). If it is live on the public banner, the banner turns off. All attendance check-ins remain untouched.
+              </p>
+              {archiveConfirmEvent.viaDelete && (
+                <p className="text-[11px] text-amber-200 leading-relaxed">
+                  To permanently delete an event listing later, open the <strong>Archived</strong> tab and click <strong>Delete Permanently</strong>.
+                </p>
+              )}
+            </div>
+
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                disabled={isMutatingEvent}
+                onClick={() => setArchiveConfirmEvent(null)}
+                className="min-h-[40px] px-4 rounded-xl bg-white/[0.05] border border-white/15 text-slate-300 hover:text-white text-xs cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={isDestructiveLocked}
+                onClick={handleConfirmArchiveEvent}
+                className="min-h-[40px] px-4 rounded-xl bg-amber-500 hover:bg-amber-400 text-[#0a0414] font-bold text-xs cursor-pointer disabled:opacity-50"
+              >
+                {isMutatingEvent ? 'ARCHIVING...' : 'MOVE TO ARCHIVED'}
+              </button>
+            </div>
+          </div>
+        )}
+      </ModalPortal>
+
+      {/* MODAL 2B: STEP 2 PERMANENT DELETE CONFIRMATION (Archived only, requires exact Event ID) */}
       <ModalPortal
         isOpen={Boolean(deleteTargetEvent)}
-        onClose={() => setDeleteTargetEvent(null)}
+        onClose={() => {
+          if (!isMutatingEvent) {
+            setDeleteTargetEvent(null);
+            setDeleteConfirmInput('');
+          }
+        }}
         ariaLabelledBy="delete-event-heading"
       >
         {deleteTargetEvent && (
@@ -2008,14 +2289,18 @@ export default function EventCheckInTab({ session, onShowToast }) {
                 </div>
                 <div>
                   <h3 id="delete-event-heading" className="font-['Space_Grotesk'] font-bold text-base text-white">
-                    Delete Event from List?
+                    Step 2 of 2: Delete Permanently?
                   </h3>
-                  <div className="text-[11px] text-rose-300">{deleteTargetEvent.id}</div>
+                  <div className="text-[11px] text-rose-300">Archived Event Removal</div>
                 </div>
               </div>
               <button
                 type="button"
-                onClick={() => setDeleteTargetEvent(null)}
+                disabled={isMutatingEvent}
+                onClick={() => {
+                  setDeleteTargetEvent(null);
+                  setDeleteConfirmInput('');
+                }}
                 aria-label="Cancel delete"
                 className="w-9 h-9 rounded-full bg-white/[0.05] border border-white/10 text-slate-400 hover:text-white flex items-center justify-center cursor-pointer"
               >
@@ -2023,30 +2308,75 @@ export default function EventCheckInTab({ session, onShowToast }) {
               </button>
             </div>
 
-            <div className="p-3.5 rounded-xl bg-black/50 border border-white/10 text-xs text-slate-200 space-y-2">
+            <div className="p-3.5 rounded-xl bg-black/50 border border-white/10 text-xs text-slate-200 space-y-2.5">
               <div>
                 Event: <strong className="text-[#FFD700]">{deleteTargetEvent.title}</strong>
               </div>
+              <div className="flex items-center justify-between gap-2 p-2 rounded-lg bg-white/[0.04] border border-white/10">
+                <code className="text-rose-200 break-all">{deleteTargetEvent.id}</code>
+                <button
+                  type="button"
+                  onClick={() => {
+                    navigator.clipboard?.writeText(deleteTargetEvent.id).then(
+                      () => { if (onShowToast) onShowToast(`Copied Event ID: ${deleteTargetEvent.id}`); },
+                      () => {}
+                    );
+                  }}
+                  className="px-2 py-1 rounded bg-white/10 hover:bg-white/20 text-[10px] text-white shrink-0 cursor-pointer"
+                >
+                  Copy ID
+                </button>
+              </div>
+              <div className="text-[11px] text-slate-300">
+                Loaded attendance:{' '}
+                <strong className="text-[#FFD700]">
+                  {selectedEventId === deleteTargetEvent.id
+                    ? `${checkIns.length} loaded check-in(s)`
+                    : 'Not currently selected (0 extra reads)'}
+                </strong>
+              </div>
               <p className="text-[11px] text-slate-300 leading-relaxed">
-                Deleting removes the event from this dashboard list only; any recorded <code className="text-[#FFD700]">checkins</code> rows remain protected by Firestore rules unless purged directly in the Firebase Console.
+                Deleting removes this event listing from <code className="text-[#FFD700]">/admin</code> only. All recorded <code className="text-[#FFD700]">events/{deleteTargetEvent.id}/checkins</code> attendance rows remain locked by Firestore rules (<code>allow delete: if false</code>) unless purged manually in the Firebase Console.
               </p>
+            </div>
+
+            <div className="space-y-1.5 text-xs">
+              <label htmlFor="confirm-delete-event-id" className="text-slate-300 block">
+                Type exact Event ID to confirm:
+              </label>
+              <input
+                id="confirm-delete-event-id"
+                type="text"
+                autoComplete="off"
+                value={deleteConfirmInput}
+                onChange={(e) => setDeleteConfirmInput(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') e.preventDefault();
+                }}
+                placeholder={deleteTargetEvent.id}
+                className="glass-input w-full px-3 py-2.5 rounded-xl min-h-[42px]"
+              />
             </div>
 
             <div className="flex justify-end gap-2 pt-2">
               <button
                 type="button"
-                onClick={() => setDeleteTargetEvent(null)}
+                disabled={isMutatingEvent}
+                onClick={() => {
+                  setDeleteTargetEvent(null);
+                  setDeleteConfirmInput('');
+                }}
                 className="min-h-[40px] px-4 rounded-xl bg-white/[0.05] border border-white/15 text-slate-300 hover:text-white text-xs cursor-pointer"
               >
                 Cancel
               </button>
               <button
                 type="button"
-                disabled={isMutatingEvent}
+                disabled={isDestructiveLocked || deleteConfirmInput.trim() !== deleteTargetEvent.id}
                 onClick={handleConfirmDeleteEvent}
-                className="min-h-[40px] px-4 rounded-xl bg-rose-600 hover:bg-rose-500 text-white font-bold text-xs cursor-pointer disabled:opacity-50"
+                className="min-h-[40px] px-4 rounded-xl bg-rose-600 hover:bg-rose-500 text-white font-bold text-xs cursor-pointer disabled:opacity-40"
               >
-                {isMutatingEvent ? 'DELETING...' : 'DELETE EVENT'}
+                {isMutatingEvent ? 'DELETING...' : 'DELETE PERMANENTLY'}
               </button>
             </div>
           </div>
