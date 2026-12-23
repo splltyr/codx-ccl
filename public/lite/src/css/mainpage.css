@@ -2109,3 +2109,79 @@ body,
 		padding: 18px 16px;
 	}
 }
+
+/* Optional per-frame copyable caption card (minimal addition) */
+.pfp-lite-caption-card {
+	margin-top: 14px;
+	padding: 14px;
+	border-radius: 14px;
+	background-color: rgba(14, 7, 28, 0.9);
+	border: 1px solid rgba(255, 215, 0, 0.35);
+	min-width: 0;
+	box-sizing: border-box;
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+}
+
+.pfp-lite-caption-card[hidden] {
+	display: none !important;
+}
+
+.pfp-lite-caption-header {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 8px;
+	min-width: 0;
+}
+
+.pfp-lite-caption-label {
+	font-family: 'JetBrains Mono', monospace;
+	font-size: 11px;
+	font-weight: 700;
+	color: gold;
+	letter-spacing: 0.04em;
+}
+
+.pfp-lite-caption-copy-btn {
+	min-height: 34px;
+	padding: 5px 12px;
+	border-radius: 9px;
+	border: 1px solid rgba(255, 215, 0, 0.5);
+	background-color: rgba(255, 215, 0, 0.14);
+	color: #FFD700;
+	font-family: 'JetBrains Mono', monospace;
+	font-size: 11px;
+	font-weight: 700;
+	cursor: pointer;
+	flex-shrink: 0;
+}
+
+.pfp-lite-caption-copy-btn.is-copied {
+	background-color: rgba(16, 185, 129, 0.2);
+	border-color: rgba(52, 211, 153, 0.55);
+	color: #6ee7b7;
+}
+
+.pfp-lite-caption-text {
+	font-family: 'Outfit', sans-serif;
+	font-size: 13px;
+	line-height: 1.5;
+	color: #e2e8f0;
+	white-space: pre-wrap;
+	overflow-wrap: anywhere;
+	word-break: break-word;
+	min-width: 0;
+	max-height: 140px;
+	overflow-y: auto;
+	padding-right: 4px;
+	user-select: text;
+	-webkit-user-select: text;
+}
+
+.pfp-lite-caption-hint {
+	font-family: 'JetBrains Mono', monospace;
+	font-size: 10px;
+	color: #a1a1aa;
+}

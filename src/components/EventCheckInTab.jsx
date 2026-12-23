@@ -11,8 +11,6 @@ import {
   Keyboard,
   Pause,
   Play,
-  Wifi,
-  WifiOff,
   RefreshCw,
   FileSpreadsheet,
   ShieldAlert,
@@ -24,6 +22,10 @@ import {
   Calendar,
   SlidersHorizontal,
   UserPlus,
+  LogOut,
+  Undo2,
+  ChevronDown,
+  ChevronUp,
   Check,
   X,
   Loader2,
@@ -44,6 +46,20 @@ import {
   exportAttendanceCsv,
   exportAttendanceXlsx
 } from '../admin/attendanceExport';
+
+const GATE_NAME_STORAGE_KEY = 'codx_checkin_gate_name_v1';
+
+function sanitizeGateName(value) {
+  let out = '';
+  for (const ch of String(value || '')) {
+    const code = ch.charCodeAt(0);
+    if (code >= 32 && code !== 127) {
+      out += ch === '|' ? '-' : ch;
+    }
+    if (out.length >= 40) break;
+  }
+  return out;
+}
 
 export default function EventCheckInTab({ session, onShowToast, onForceReauth }) {
   // Multi-event manager & public banner state
@@ -71,7 +87,23 @@ export default function EventCheckInTab({ session, onShowToast, onForceReauth })
   const [deleteTargetEvent, setDeleteTargetEvent] = useState(null);
   const [deleteConfirmInput, setDeleteConfirmInput] = useState('');
 
+  // Separate Check-Out (fast 1-click) vs Two-Step Delete (Archive / Trash -> Delete Permanently)
+  const [archiveAttendeeTarget, setArchiveAttendeeTarget] = useState(null);
+  const [deleteAttendeeTarget, setDeleteAttendeeTarget] = useState(null);
+  const [deleteAttendeeInput, setDeleteAttendeeInput] = useState('');
+  const [isMutatingCheckIn, setIsMutatingCheckIn] = useState(false);
+  const [showTrashSection, setShowTrashSection] = useState(false);
+  const [undoBanner, setUndoBanner] = useState(null); // { row, timeLabel }
+  const undoTimerRef = useRef(null);
+
   // Scanner & Check-In Entry Mode ('manual' default | 'raw')
+  const [gateName, setGateName] = useState(() => {
+    try {
+      return sanitizeGateName(localStorage.getItem(GATE_NAME_STORAGE_KEY) || '');
+    } catch {
+      return '';
+    }
+  });
   const [entryMode, setEntryMode] = useState('manual');
   const [isCameraRunning, setIsCameraRunning] = useState(false);
   const [cameraError, setCameraError] = useState('');
@@ -106,6 +138,7 @@ export default function EventCheckInTab({ session, onShowToast, onForceReauth })
   const [isListPaused, setIsListPaused] = useState(false);
   const [checkIns, setCheckIns] = useState([]);
   const [courseFilter, setCourseFilter] = useState('ALL');
+  const [statusFilter, setStatusFilter] = useState('ALL'); // 'ALL' | 'checked_in' | 'checked_out'
   const [searchQuery, setSearchQuery] = useState('');
   const [sortBy, setSortBy] = useState('newest');
   const [isLoadingAttendance, setIsLoadingAttendance] = useState(true);
@@ -413,6 +446,7 @@ export default function EventCheckInTab({ session, onShowToast, onForceReauth })
   useEffect(() => {
     return () => {
       stopCameraHardware();
+      if (undoTimerRef.current) clearTimeout(undoTimerRef.current);
     };
   }, []);
 
@@ -429,6 +463,20 @@ export default function EventCheckInTab({ session, onShowToast, onForceReauth })
     const ts = formatManilaTimestamp(ms);
     return ts.valid ? ts.time : 'Never';
   };
+
+  // Persist ticketer's Gate / Staff label locally per device
+  useEffect(() => {
+    try {
+      const cleaned = sanitizeGateName(gateName).trim();
+      if (cleaned) {
+        localStorage.setItem(GATE_NAME_STORAGE_KEY, cleaned);
+      } else {
+        localStorage.removeItem(GATE_NAME_STORAGE_KEY);
+      }
+    } catch {
+      // Ignore storage errors (private browsing / quota)
+    }
+  }, [gateName]);
 
   // Shared check-in pipeline used by Camera QR, Raw QR, and Quick Manual Entry
   const executeCheckIn = async (attendee, source = 'qr') => {
@@ -451,14 +499,55 @@ export default function EventCheckInTab({ session, onShowToast, onForceReauth })
       verifiedTag = validCodes.ids.includes(attendee.studentId);
     }
 
+    const effectiveScannedBy =
+      sanitizeGateName(gateName).trim() ||
+      session?.username ||
+      session?.email ||
+      'CODXADMIN';
+
     try {
       const res = await firebaseData.recordEventCheckIn(
         selectedEventId,
         attendee,
-        session?.username || session?.email || 'CODXADMIN',
+        effectiveScannedBy,
         { source, knownCheckIns: checkInsRef.current }
       );
       refreshWal(selectedEventId);
+
+      if (res.status === 'previously_archived') {
+        cyberAudio.playChime(392, 0.28);
+        setScanResult({
+          token,
+          status: 'previously_archived',
+          badgeLabel: 'PREVIOUSLY DELETED',
+          syncLabel: 'Located in Archive / Trash -- restore without losing timestamps',
+          cloudSynced: true,
+          message: 'Student record is in Archive / Trash.',
+          attendee: { ...attendee, ...res.attendee },
+          verifiedTag
+        });
+        return true;
+      }
+
+      if (res.status === 'previously_checked_out') {
+        const outTimeStr = res.attendee?.checkedOutAt
+          ? formatTimeSafe(res.attendee.checkedOutAt)
+          : '';
+        cyberAudio.playChime(440, 0.28);
+        setScanResult({
+          token,
+          status: 'previously_checked_out',
+          badgeLabel: 'ALREADY CHECKED IN',
+          syncLabel: 'Original check-in time preserved',
+          cloudSynced: true,
+          message: outTimeStr
+            ? `Checked Out at ${outTimeStr}`
+            : 'Checked Out from this event',
+          attendee: { ...attendee, ...res.attendee },
+          verifiedTag
+        });
+        return true;
+      }
 
       if (res.status === 'already_checked_in') {
         cyberAudio.playChime(523.25, 0.28);
@@ -764,7 +853,174 @@ export default function EventCheckInTab({ session, onShowToast, onForceReauth })
     }
   };
 
-  const isDestructiveLocked = Boolean(isMutatingEvent || isLoadingEvents || isManualSyncing || syncError);
+  const isDestructiveLocked = Boolean(
+    isMutatingEvent || isMutatingCheckIn || isLoadingEvents || isManualSyncing || syncError
+  );
+
+  // Fast 1-click Check-Out (non-destructive) & Undo Check-Out handlers
+  const handleQuickCheckOut = async (row) => {
+    if (isDestructiveLocked || !row || !selectedEventId) return;
+    const targetId = row.id || row.studentId;
+    cyberAudio.playClick();
+    setIsMutatingCheckIn(true);
+    try {
+      const res = await firebaseData.checkOutAttendee(selectedEventId, targetId);
+      refreshWal(selectedEventId);
+      const timeLabel = formatTimeSafe(res.checkedOutAt);
+      if (undoTimerRef.current) clearTimeout(undoTimerRef.current);
+      setUndoBanner({ row, timeLabel });
+      undoTimerRef.current = setTimeout(() => setUndoBanner(null), 7000);
+      if (onShowToast) {
+        onShowToast(`Checked out ${row.name || row.studentId} at ${timeLabel}.`);
+      }
+    } catch (err) {
+      setSyncError(`${err?.code || 'checkout-error'}: ${err?.message || 'Could not check out attendee.'}`);
+      setSyncDiag(
+        err?.diagnostics || (await firebaseData.buildSafeAuthDiagnostics({
+          path: `events/${selectedEventId}/checkins/${targetId}`,
+          operation: 'setDoc (check out)',
+          error: err
+        }))
+      );
+    } finally {
+      setIsMutatingCheckIn(false);
+    }
+  };
+
+  const handleUndoCheckOut = async (row) => {
+    if (isDestructiveLocked || !row || !selectedEventId) return;
+    const targetId = row.id || row.studentId;
+    cyberAudio.playClick();
+    setIsMutatingCheckIn(true);
+    try {
+      await firebaseData.undoCheckOutAttendee(selectedEventId, targetId);
+      refreshWal(selectedEventId);
+      setUndoBanner((prev) => (prev && (prev.row.id || prev.row.studentId) === targetId ? null : prev));
+      setScanResult((prev) => {
+        if (!prev || prev.attendee?.studentId !== row.studentId) return prev;
+        return {
+          ...prev,
+          status: 'already_checked_in',
+          badgeLabel: 'CHECK-OUT UNDONE',
+          syncLabel: 'Original check-in time preserved',
+          message: 'Attendee marked as still checked in.',
+          attendee: { ...prev.attendee, status: 'checked_in', checkedOutAt: '' }
+        };
+      });
+      if (onShowToast) {
+        onShowToast(`Check-out undone for ${row.name || row.studentId}.`);
+      }
+    } catch (err) {
+      setSyncError(`${err?.code || 'undo-checkout-error'}: ${err?.message || 'Could not undo check-out.'}`);
+      setSyncDiag(
+        err?.diagnostics || (await firebaseData.buildSafeAuthDiagnostics({
+          path: `events/${selectedEventId}/checkins/${targetId}`,
+          operation: 'setDoc (undo check out)',
+          error: err
+        }))
+      );
+    } finally {
+      setIsMutatingCheckIn(false);
+    }
+  };
+
+  // Two-step Delete handlers: Step 1 -> Archive / Trash, Step 2 -> Typed Student ID Permanent Delete
+  const handleConfirmArchiveAttendee = async () => {
+    if (isDestructiveLocked || !archiveAttendeeTarget || !selectedEventId) return;
+    const target = archiveAttendeeTarget;
+    const targetId = target.id || target.studentId;
+    cyberAudio.playClick();
+    setIsMutatingCheckIn(true);
+    try {
+      await firebaseData.archiveAttendee(selectedEventId, targetId, target.status);
+      refreshWal(selectedEventId);
+      setArchiveAttendeeTarget(null);
+      setUndoBanner((prev) => (prev && (prev.row.id || prev.row.studentId) === targetId ? null : prev));
+      if (onShowToast) {
+        onShowToast(`Moved ${target.name || target.studentId} to Archive / Trash.`);
+      }
+    } catch (err) {
+      setSyncError(`${err?.code || 'archive-attendee-error'}: ${err?.message || 'Could not move attendee to trash.'}`);
+      setSyncDiag(
+        err?.diagnostics || (await firebaseData.buildSafeAuthDiagnostics({
+          path: `events/${selectedEventId}/checkins/${targetId}`,
+          operation: 'setDoc (archive)',
+          error: err
+        }))
+      );
+    } finally {
+      setIsMutatingCheckIn(false);
+    }
+  };
+
+  const handleRestoreArchivedAttendee = async (row) => {
+    if (isDestructiveLocked || !row || !selectedEventId) return;
+    const targetId = row.id || row.studentId;
+    const fromStatus = row.archivedFromStatus === 'checked_out' ? 'checked_out' : 'checked_in';
+    cyberAudio.playClick();
+    setIsMutatingCheckIn(true);
+    try {
+      await firebaseData.restoreArchivedAttendee(selectedEventId, targetId, fromStatus);
+      refreshWal(selectedEventId);
+      setScanResult((prev) => {
+        if (!prev || prev.attendee?.studentId !== row.studentId) return prev;
+        return {
+          ...prev,
+          status: fromStatus === 'checked_out' ? 'previously_checked_out' : 'already_checked_in',
+          badgeLabel: 'RESTORED',
+          syncLabel: 'Original timestamps preserved',
+          message: fromStatus === 'checked_out'
+            ? 'Restored to main roster as Checked Out.'
+            : 'Restored to main roster as Checked In.',
+          attendee: { ...prev.attendee, status: fromStatus, archivedAt: '' }
+        };
+      });
+      if (onShowToast) {
+        onShowToast(`Restored ${row.name || row.studentId} to the main roster.`);
+      }
+    } catch (err) {
+      setSyncError(`${err?.code || 'restore-error'}: ${err?.message || 'Could not restore attendee.'}`);
+      setSyncDiag(
+        err?.diagnostics || (await firebaseData.buildSafeAuthDiagnostics({
+          path: `events/${selectedEventId}/checkins/${targetId}`,
+          operation: 'setDoc (restore)',
+          error: err
+        }))
+      );
+    } finally {
+      setIsMutatingCheckIn(false);
+    }
+  };
+
+  const handleConfirmDeleteAttendee = async () => {
+    if (isDestructiveLocked || !deleteAttendeeTarget || !selectedEventId) return;
+    const expectedNorm = normalizeStudentId(deleteAttendeeTarget.studentId || deleteAttendeeTarget.id);
+    if (normalizeStudentId(deleteAttendeeInput) !== expectedNorm) return;
+
+    const target = deleteAttendeeTarget;
+    cyberAudio.playClick();
+    setIsMutatingCheckIn(true);
+    try {
+      await firebaseData.deleteArchivedAttendee(selectedEventId, target.id || target.studentId);
+      refreshWal(selectedEventId);
+      setDeleteAttendeeTarget(null);
+      setDeleteAttendeeInput('');
+      if (onShowToast) {
+        onShowToast(`Permanently deleted record for ${target.studentId}.`);
+      }
+    } catch (err) {
+      setSyncError(`${err?.code || 'delete-error'}: ${err?.message || 'Could not delete archived record.'}`);
+      setSyncDiag(
+        err?.diagnostics || (await firebaseData.buildSafeAuthDiagnostics({
+          path: `events/${selectedEventId}/checkins/${target.id || target.studentId}`,
+          operation: 'deleteDoc',
+          error: err
+        }))
+      );
+    } finally {
+      setIsMutatingCheckIn(false);
+    }
+  };
 
   const handleConfirmArchiveEvent = async () => {
     if (isDestructiveLocked || !archiveConfirmEvent?.event) return;
@@ -967,17 +1223,41 @@ export default function EventCheckInTab({ session, onShowToast, onForceReauth })
   );
   const visibleEvents = eventsFilter === 'archived' ? archivedEvents : activeEvents;
 
+  // Separate roster attendees (checked_in + checked_out stay together) from Archive / Trash (archived only)
+  const rosterCheckIns = useMemo(
+    () => checkIns.filter((row) => row.status !== 'archived'),
+    [checkIns]
+  );
+  const archivedCheckIns = useMemo(
+    () => checkIns.filter((row) => row.status === 'archived'),
+    [checkIns]
+  );
+  const stillInCount = useMemo(
+    () => rosterCheckIns.filter((row) => row.status !== 'checked_out').length,
+    [rosterCheckIns]
+  );
+  const checkedOutCount = useMemo(
+    () => rosterCheckIns.filter((row) => row.status === 'checked_out').length,
+    [rosterCheckIns]
+  );
+
   const coursesFilterOptions = useMemo(() => {
     const set = new Set([
       ...(checkinOptions.courses || []).map((c) => String(c || '').toUpperCase()),
-      ...checkIns.map((c) => String(c.course || '').toUpperCase())
+      ...rosterCheckIns.map((c) => String(c.course || '').toUpperCase())
     ].filter(Boolean));
     return ['ALL', ...Array.from(set).sort()];
-  }, [checkinOptions.courses, checkIns]);
+  }, [checkinOptions.courses, rosterCheckIns]);
 
   const displayedCheckIns = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    const filtered = checkIns.filter((row) => {
+    const filtered = rosterCheckIns.filter((row) => {
+      if (statusFilter === 'checked_in' && row.status === 'checked_out') {
+        return false;
+      }
+      if (statusFilter === 'checked_out' && row.status !== 'checked_out') {
+        return false;
+      }
       if (courseFilter !== 'ALL' && String(row.course || '').toUpperCase() !== courseFilter) {
         return false;
       }
@@ -1008,7 +1288,7 @@ export default function EventCheckInTab({ session, onShowToast, onForceReauth })
     });
 
     return sorted;
-  }, [checkIns, courseFilter, searchQuery, sortBy]);
+  }, [rosterCheckIns, statusFilter, courseFilter, searchQuery, sortBy]);
 
   const pendingWalCount = useMemo(
     () => walEntries.filter((x) => !x.synced).length,
@@ -1037,31 +1317,50 @@ export default function EventCheckInTab({ session, onShowToast, onForceReauth })
   }, [syncError, isOnline, isListPaused, pendingWritesTotal, syncMeta]);
 
   return (
-    <div className="space-y-5">
-      {/* Honest Sync Diagnostics & Device Write-Ahead Log Strip */}
-      <div className="p-3.5 rounded-2xl bg-white/[0.03] border border-white/10 flex flex-col md:flex-row md:items-center justify-between gap-3 text-[11px] font-mono">
-        <div className="flex flex-wrap items-center gap-2.5">
+    <div className="space-y-6">
+      {/* Quiet Status Row */}
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-3 border-b border-white/[0.06] text-xs text-[#a8a0b8]">
+        <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1.5">
           <span
-            className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full font-bold border ${
-              syncBadge.tone === 'live'
-                ? 'bg-emerald-500/15 border-emerald-400/40 text-emerald-300'
-                : syncBadge.tone === 'error'
-                  ? 'bg-rose-500/15 border-rose-400/50 text-rose-200'
-                  : 'bg-amber-500/15 border-amber-400/40 text-amber-200'
-            }`}
+            className="inline-flex items-center gap-1.5 font-medium text-[#f3f1f7]"
             title={syncError || undefined}
           >
-            {isOnline && syncBadge.tone !== 'error' ? (
-              <Wifi className="w-3.5 h-3.5" aria-hidden="true" />
-            ) : (
-              <WifiOff className="w-3.5 h-3.5" aria-hidden="true" />
-            )}
-            <span>{syncBadge.label}</span>
+            <span
+              className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                syncBadge.tone === 'live'
+                  ? 'bg-emerald-400'
+                  : syncBadge.tone === 'error'
+                    ? 'bg-rose-400'
+                    : 'bg-amber-400'
+              }`}
+              aria-hidden="true"
+            />
+            <span
+              className={
+                syncBadge.tone === 'live'
+                  ? 'text-emerald-300/90'
+                  : syncBadge.tone === 'error'
+                    ? 'text-rose-300'
+                    : 'text-amber-200'
+              }
+            >
+              {syncBadge.tone === 'live'
+                ? 'Live'
+                : syncBadge.tone === 'error'
+                  ? 'Sync error'
+                  : isListPaused
+                    ? 'Paused'
+                    : !isOnline
+                      ? 'Offline'
+                      : 'Syncing'}
+            </span>
           </span>
 
-          <span className="text-slate-300 flex items-center gap-2">
+          <span className="text-[#766e88]" aria-hidden="true">&middot;</span>
+
+          <span className="inline-flex items-center gap-2">
             <span>
-              Device Backup Log: <strong className="text-[#FFD700]">{walEntries.length}</strong> saved locally
+              <span className="admin-mono text-[#f3f1f7] font-medium">{walEntries.length}</span> local backup{walEntries.length === 1 ? '' : 's'}
             </span>
             {walEntries.length > 0 && (
               <button
@@ -1074,13 +1373,15 @@ export default function EventCheckInTab({ session, onShowToast, onForceReauth })
                   });
                   if (onShowToast) onShowToast(`Device backup CSV saved (${file}).`);
                 }}
-                className="underline text-[#FFD700] hover:text-white cursor-pointer"
+                className="underline underline-offset-2 text-[#d9b85b] hover:text-[#e5c870] cursor-pointer"
                 title="Download local device WAL backup CSV with Asia/Manila timestamps"
               >
-                Backup CSV
+                Download backup CSV
               </button>
             )}
           </span>
+
+          <span className="text-[#766e88]" aria-hidden="true">&middot;</span>
 
           <button
             type="button"
@@ -1089,11 +1390,11 @@ export default function EventCheckInTab({ session, onShowToast, onForceReauth })
               cyberAudio.playClick();
               handleForceServerSync({ isAutoWake: false });
             }}
-            className="px-2.5 py-1 rounded-lg bg-white/[0.06] hover:bg-white/[0.12] border border-white/15 text-slate-200 hover:text-[#FFD700] flex items-center gap-1 cursor-pointer disabled:opacity-50"
+            className="inline-flex items-center gap-1 text-[#a8a0b8] hover:text-[#f3f1f7] cursor-pointer disabled:opacity-50 transition-colors"
             title="Force fresh server sync from Cloud Firestore"
           >
-            <RefreshCw className={`w-3 h-3 text-[#FFD700] ${isManualSyncing ? 'animate-spin' : ''}`} aria-hidden="true" />
-            <span>{isManualSyncing ? 'Syncing...' : 'Sync Now'}</span>
+            <RefreshCw className={`w-3 h-3 ${isManualSyncing ? 'animate-spin text-[#d9b85b]' : ''}`} aria-hidden="true" />
+            <span>{isManualSyncing ? 'Syncing...' : 'Sync'}</span>
           </button>
 
           {pendingWalCount > 0 && isOnline && (
@@ -1104,22 +1405,22 @@ export default function EventCheckInTab({ session, onShowToast, onForceReauth })
                 refreshWal(selectedEventId);
                 if (onShowToast) onShowToast(`Flushed ${count} queued WAL check-in(s).`);
               }}
-              className="px-2.5 py-1 rounded-lg bg-[#6D28D9]/40 hover:bg-[#6D28D9]/60 border border-[#FFD700]/40 text-white flex items-center gap-1 cursor-pointer"
+              className="px-2 py-0.5 rounded-md bg-violet-500/20 hover:bg-violet-500/30 border border-violet-400/30 text-violet-200 inline-flex items-center gap-1 cursor-pointer"
             >
               <RefreshCw className="w-3 h-3" aria-hidden="true" />
-              <span>Retry Upload</span>
+              <span>Retry upload</span>
             </button>
           )}
         </div>
 
-        <div className="flex items-center gap-1.5 text-amber-200/90">
-          <ShieldAlert className="w-3.5 h-3.5 text-[#FFD700] shrink-0" aria-hidden="true" />
-          <span>Do not scan in Incognito/private mode so offline backup logs persist.</span>
+        <div className="flex items-center gap-1.5 text-[#766e88] shrink-0">
+          <ShieldAlert className="w-3.5 h-3.5 shrink-0 opacity-75" aria-hidden="true" />
+          <span>Avoid Incognito to keep local backups</span>
         </div>
       </div>
 
       {syncError && (
-        <div role="alert" className="p-3.5 rounded-xl bg-rose-500/15 border border-rose-500/40 text-rose-200 text-xs font-mono space-y-2.5">
+        <div role="alert" className="p-3.5 rounded-lg bg-rose-500/[0.08] border border-rose-500/25 text-rose-100 text-xs space-y-2.5">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div className="flex items-start gap-2 min-w-0">
               <AlertCircle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" aria-hidden="true" />
@@ -1127,7 +1428,7 @@ export default function EventCheckInTab({ session, onShowToast, onForceReauth })
                 <div className="break-words">{syncError}</div>
                 {syncError.includes('permission-denied') && (
                   <div className="text-[11px] text-rose-200/80">
-                    Signed in as: <strong>{session?.email || 'none'}</strong>. Firestore requires UID <code>NvFkQjnn7MPEJT5rXUjUvpF9Fhb2</code> or email <code>codxadmin@codx-fb513.web.app</code>.
+                    Signed in as: <strong>{session?.email || 'none'}</strong>. Firestore requires UID <code className="admin-mono">NvFkQjnn7MPEJT5rXUjUvpF9Fhb2</code> or email <code className="admin-mono">codxadmin@codx-fb513.web.app</code>.
                   </div>
                 )}
               </div>
@@ -1138,16 +1439,16 @@ export default function EventCheckInTab({ session, onShowToast, onForceReauth })
                   type="button"
                   aria-expanded={showSyncDiag}
                   onClick={() => setShowSyncDiag((prev) => !prev)}
-                  className="px-2.5 py-1 rounded-lg bg-black/35 hover:bg-black/55 border border-white/15 text-slate-200 font-bold cursor-pointer"
+                  className="h-8 px-2.5 rounded-lg bg-white/[0.04] hover:bg-white/[0.08] border border-white/[0.1] text-[#f3f1f7] font-medium cursor-pointer"
                 >
-                  {showSyncDiag ? 'Hide Diagnostics' : 'Diagnostics'}
+                  {showSyncDiag ? 'Hide diagnostics' : 'Diagnostics'}
                 </button>
               )}
               {syncError.includes('permission-denied') && onForceReauth && (
                 <button
                   type="button"
                   onClick={onForceReauth}
-                  className="px-2.5 py-1 rounded-lg bg-white/10 hover:bg-white/20 text-white font-bold cursor-pointer"
+                  className="h-8 px-2.5 rounded-lg bg-white/[0.06] hover:bg-white/[0.1] border border-white/[0.1] text-[#f3f1f7] font-medium cursor-pointer"
                 >
                   Re-Login
                 </button>
@@ -1159,7 +1460,7 @@ export default function EventCheckInTab({ session, onShowToast, onForceReauth })
                   cyberAudio.playClick();
                   handleForceServerSync({ isAutoWake: false });
                 }}
-                className="px-2.5 py-1 rounded-lg bg-rose-500/25 hover:bg-rose-500/35 text-white font-bold cursor-pointer disabled:opacity-50 flex items-center gap-1.5"
+                className="h-8 px-2.5 rounded-lg bg-rose-500/20 hover:bg-rose-500/30 border border-rose-400/35 text-rose-100 font-medium cursor-pointer disabled:opacity-50 flex items-center gap-1.5"
               >
                 <RefreshCw className={`w-3 h-3 ${isManualSyncing ? 'animate-spin' : ''}`} aria-hidden="true" />
                 <span>{isManualSyncing ? 'Syncing...' : 'Retry Sync'}</span>
@@ -1168,120 +1469,112 @@ export default function EventCheckInTab({ session, onShowToast, onForceReauth })
           </div>
 
           {showSyncDiag && syncDiag && (
-            <div className="p-3 rounded-xl bg-black/55 border border-white/10 text-[11px] text-slate-200 space-y-1 break-all">
-              <div><span className="text-slate-400">Failing Path &amp; Op:</span> <span className="text-[#FFD700]">{syncDiag.path} ({syncDiag.operation})</span></div>
-              <div><span className="text-slate-400">Error Code &amp; Message:</span> <span className="text-rose-200">{syncDiag.code}: {syncDiag.message}</span></div>
-              <div><span className="text-slate-400">Auth UID:</span> <span>{syncDiag.uid}</span></div>
-              <div><span className="text-slate-400">Token Claim Email:</span> <span>{syncDiag.claimEmail}</span></div>
-              <div><span className="text-slate-400">Token email_verified:</span> <span>{String(syncDiag.emailVerified)}</span></div>
-              <div><span className="text-slate-400">Firebase Project ID:</span> <span>{syncDiag.projectId}</span></div>
+            <div className="p-3 rounded-lg bg-black/45 border border-white/[0.08] text-[11px] admin-mono text-[#e8e4f0] space-y-1 break-all">
+              <div><span className="text-[#766e88]">Failing Path &amp; Op:</span> <span className="text-[#d9b85b]">{syncDiag.path} ({syncDiag.operation})</span></div>
+              <div><span className="text-[#766e88]">Error Code &amp; Message:</span> <span className="text-rose-200">{syncDiag.code}: {syncDiag.message}</span></div>
+              <div><span className="text-[#766e88]">Auth UID:</span> <span>{syncDiag.uid}</span></div>
+              <div><span className="text-[#766e88]">Token Claim Email:</span> <span>{syncDiag.claimEmail}</span></div>
+              <div><span className="text-[#766e88]">Token email_verified:</span> <span>{String(syncDiag.emailVerified)}</span></div>
+              <div><span className="text-[#766e88]">Firebase Project ID:</span> <span>{syncDiag.projectId}</span></div>
             </div>
           )}
         </div>
       )}
 
-      {/* 1. MULTI-EVENT LIST MANAGER */}
-      <div className="glass-card p-5 rounded-2xl border border-[#FFD700]/30 space-y-4">
+      {/* 1. EVENTS SECTION (flattened, zero card-ception) */}
+      <section aria-label="Events manager" className="space-y-3.5">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-          <div>
-            <div className="flex flex-wrap items-center gap-2">
-              <QrCode className="w-4 h-4 text-[#FFD700]" aria-hidden="true" />
-              <h4 className="font-mono text-xs font-bold text-white uppercase">
-                EVENT CHECK-IN MANAGER
-              </h4>
-              {activeEventBanner?.active ? (
-                <span className="text-[10px] font-mono px-2.5 py-0.5 rounded-full bg-emerald-500/20 border border-emerald-400/50 text-emerald-300 font-bold">
-                  LIVE PUBLIC BANNER: {activeEventBanner.title}
-                </span>
-              ) : (
-                <span className="text-[10px] font-mono px-2.5 py-0.5 rounded-full bg-white/[0.05] border border-white/15 text-slate-400">
-                  PUBLIC BANNER: OFF
-                </span>
-              )}
-            </div>
-            <p className="text-[11px] font-mono text-slate-400 mt-1">
-              Select any active or archived event to scan check-ins, monitor headcount, or export CSV. Only 1 event can be live on the public banner.
-            </p>
+          <div className="flex flex-wrap items-center gap-2.5 min-w-0">
+            <h2 className="font-['Space_Grotesk'] text-[15px] font-semibold text-[#f3f1f7]">
+              Events
+            </h2>
+            {activeEventBanner?.active ? (
+              <span className="inline-flex items-center gap-1.5 text-[11px] px-2 py-0.5 rounded-full bg-emerald-500/[0.1] border border-emerald-400/25 text-emerald-300 font-medium max-w-full">
+                <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 shrink-0" aria-hidden="true" />
+                <span className="truncate">Live: {activeEventBanner.title}</span>
+              </span>
+            ) : (
+              <span className="text-[11px] px-2 py-0.5 rounded-full bg-white/[0.04] border border-white/[0.07] text-[#766e88]">
+                Banner off
+              </span>
+            )}
           </div>
 
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <div className="inline-flex p-0.5 rounded-lg bg-white/[0.04] border border-white/[0.06]" role="tablist" aria-label="Filter events by status">
+              <button
+                type="button"
+                role="tab"
+                aria-selected={eventsFilter === 'active'}
+                onClick={() => {
+                  cyberAudio.playClick();
+                  setEventsFilter('active');
+                }}
+                className={`h-7 px-2.5 rounded-md text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
+                  eventsFilter === 'active'
+                    ? 'bg-[#231936] text-[#f3f1f7]'
+                    : 'text-[#a8a0b8] hover:text-[#f3f1f7]'
+                }`}
+              >
+                Active &amp; Draft <span className="admin-mono text-[#766e88] ml-0.5">{activeEvents.length}</span>
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={eventsFilter === 'archived'}
+                onClick={() => {
+                  cyberAudio.playClick();
+                  setEventsFilter('archived');
+                }}
+                className={`h-7 px-2.5 rounded-md text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
+                  eventsFilter === 'archived'
+                    ? 'bg-[#231936] text-[#f3f1f7]'
+                    : 'text-[#a8a0b8] hover:text-[#f3f1f7]'
+                }`}
+              >
+                Archived <span className="admin-mono text-[#766e88] ml-0.5">{archivedEvents.length}</span>
+              </button>
+            </div>
+
             <button
               type="button"
               onClick={() => {
                 cyberAudio.playClick();
                 setShowSheetsPanel((prev) => !prev);
               }}
-              className="min-h-[38px] px-3 py-1.5 rounded-xl bg-white/[0.04] hover:bg-white/[0.08] border border-white/15 text-slate-200 hover:text-[#FFD700] font-mono text-xs flex items-center gap-1.5 cursor-pointer"
+              className="h-8 px-3 rounded-lg bg-white/[0.03] hover:bg-white/[0.07] border border-white/[0.08] text-[#e8e4f0] text-xs font-medium flex items-center gap-1.5 cursor-pointer whitespace-nowrap transition-colors"
             >
-              <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-400" aria-hidden="true" />
-              <span>{showSheetsPanel ? 'Hide Sheets Mirror' : 'Google Sheets Mirror'}</span>
+              <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-400/80" aria-hidden="true" />
+              <span>{showSheetsPanel ? 'Hide Sheets Mirror' : 'Sheets Mirror'}</span>
             </button>
 
             <button
               type="button"
               onClick={openNewEventModal}
-              className="min-h-[38px] px-4 py-1.5 rounded-xl btn-primary-purple font-mono text-xs font-bold text-white flex items-center gap-1.5 cursor-pointer"
+              className="h-8 px-3 rounded-lg btn-primary-purple text-xs font-medium flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
             >
-              <Plus className="w-3.5 h-3.5 text-[#FFD700]" aria-hidden="true" />
-              <span>+ New Event</span>
+              <Plus className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>New Event</span>
             </button>
           </div>
         </div>
 
-        {/* Active & Draft vs Archived Filter Pills */}
-        <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-white/[0.08]">
-          <div className="flex items-center gap-2" role="tablist" aria-label="Filter events by status">
-            <button
-              type="button"
-              role="tab"
-              aria-selected={eventsFilter === 'active'}
-              onClick={() => {
-                cyberAudio.playClick();
-                setEventsFilter('active');
-              }}
-              className={`min-h-[34px] px-3.5 py-1 rounded-xl font-mono text-xs transition-all cursor-pointer ${
-                eventsFilter === 'active'
-                  ? 'bg-[#6D28D9] text-white font-bold shadow-[0_0_12px_rgba(109,40,217,0.4)]'
-                  : 'bg-white/[0.04] text-slate-300 hover:text-white border border-white/10'
-              }`}
-            >
-              Active &amp; Draft ({activeEvents.length})
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={eventsFilter === 'archived'}
-              onClick={() => {
-                cyberAudio.playClick();
-                setEventsFilter('archived');
-              }}
-              className={`min-h-[34px] px-3.5 py-1 rounded-xl font-mono text-xs transition-all cursor-pointer ${
-                eventsFilter === 'archived'
-                  ? 'bg-[#6D28D9] text-white font-bold shadow-[0_0_12px_rgba(109,40,217,0.4)]'
-                  : 'bg-white/[0.04] text-slate-300 hover:text-white border border-white/10'
-              }`}
-            >
-              Archived ({archivedEvents.length})
-            </button>
-          </div>
-        </div>
-
-        {/* Events Strip / Cards */}
+        {/* Events Cards Grid */}
         {isLoadingEvents && eventsList.length === 0 ? (
-          <div className="p-4 rounded-xl bg-black/30 border border-white/10 text-xs font-mono text-slate-400">
+          <div className="p-4 rounded-xl bg-[#110b1c] border border-white/[0.07] text-xs text-[#766e88]">
             Loading events from Firestore...
           </div>
         ) : visibleEvents.length === 0 ? (
-          <div className="p-5 rounded-xl bg-black/30 border border-white/10 text-center space-y-2">
-            <Calendar className="w-6 h-6 text-[#FFD700]/70 mx-auto" aria-hidden="true" />
-            <div className="text-xs font-mono text-slate-300">
+          <div className="p-6 rounded-xl bg-[#110b1c] border border-white/[0.07] text-center space-y-2">
+            <Calendar className="w-5 h-5 text-[#766e88] mx-auto" aria-hidden="true" />
+            <div className="text-xs text-[#a8a0b8]">
               {eventsFilter === 'archived'
                 ? 'No archived events yet.'
-                : 'No active events yet. Click "+ New Event" to create one.'}
+                : 'No active events yet. Click New Event to create one.'}
             </div>
           </div>
         ) : (
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-3 max-h-[260px] overflow-y-auto pr-1">
+          <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3 max-h-[260px] overflow-y-auto pr-1">
             {visibleEvents.map((ev) => {
               const isSelected = selectedEventId === ev.id;
               const isLiveBanner = Boolean(activeEventBanner?.active && activeEventBanner?.id === ev.id);
@@ -1290,56 +1583,55 @@ export default function EventCheckInTab({ session, onShowToast, onForceReauth })
               return (
                 <div
                   key={ev.id}
-                  className={`p-3.5 rounded-2xl border transition-all flex flex-col justify-between gap-2.5 ${
+                  className={`p-3.5 rounded-lg border transition-colors flex flex-col justify-between gap-3 ${
                     isSelected
-                      ? 'bg-[#170932]/90 border-[#FFD700] shadow-[0_0_18px_rgba(255,215,0,0.16)]'
-                      : 'bg-white/[0.02] border-white/10 hover:border-white/25'
+                      ? 'bg-violet-500/[0.06] border-violet-400/50'
+                      : 'bg-[#110b1c] border-white/[0.07] hover:border-white/[0.14]'
                   }`}
                 >
-                  <div className="space-y-1">
+                  <div className="space-y-1 min-w-0">
                     <div className="flex items-start justify-between gap-2">
-                      <div className="font-['Space_Grotesk'] font-bold text-white text-sm leading-snug">
+                      <div className="font-['Space_Grotesk'] font-semibold text-[#f3f1f7] text-sm leading-snug truncate">
                         {ev.title}
                       </div>
-                      <div className="flex items-center gap-1 shrink-0">
+                      <div className="flex items-center gap-1.5 shrink-0">
                         {isLiveBanner && (
-                          <span className="text-[9px] font-mono px-2 py-0.5 rounded-full bg-emerald-500/20 border border-emerald-400/50 text-emerald-300 font-bold">
-                            LIVE BANNER
+                          <span className="inline-flex items-center gap-1 text-[10px] px-1.5 py-0.5 rounded-full bg-emerald-500/[0.12] border border-emerald-400/30 text-emerald-300 font-medium">
+                            <span className="w-1 h-1 rounded-full bg-emerald-400" aria-hidden="true" />
+                            Live
                           </span>
                         )}
                         {isSelected && (
-                          <span className="text-[9px] font-mono px-2 py-0.5 rounded-full bg-[#FFD700]/20 border border-[#FFD700]/50 text-[#FFD700] font-bold">
-                            SELECTED
+                          <span className="inline-flex items-center gap-1 text-[10px] px-1.5 py-0.5 rounded-full bg-violet-500/20 border border-violet-400/40 text-violet-200 font-medium">
+                            <Check className="w-2.5 h-2.5" aria-hidden="true" />
+                            Selected
                           </span>
                         )}
                       </div>
                     </div>
-                    <div className="text-[11px] font-mono text-purple-300">
-                      ID: <code className="text-[#FFD700]">{ev.id}</code>
+                    <div className="text-[11px] admin-mono text-[#a8a0b8] truncate">
+                      {ev.id}
                     </div>
                     {(ev.dateLabel || ev.venue) && (
-                      <div className="text-[11px] font-mono text-slate-400">
-                        {[ev.dateLabel, ev.venue].filter(Boolean).join(' • ')}
+                      <div className="text-xs text-[#766e88] truncate">
+                        {[ev.dateLabel, ev.venue].filter(Boolean).join(' · ')}
                       </div>
                     )}
                   </div>
 
-                  <div className="flex flex-wrap items-center gap-1.5 pt-2 border-t border-white/[0.06] font-mono text-[11px]">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        cyberAudio.playClick();
-                        setSelectedEventId(ev.id);
-                      }}
-                      className={`min-h-[32px] px-2.5 py-1 rounded-lg font-bold flex items-center gap-1 cursor-pointer ${
-                        isSelected
-                          ? 'bg-[#FFD700] text-[#0a0414]'
-                          : 'bg-white/[0.06] hover:bg-white/[0.12] text-white border border-white/15'
-                      }`}
-                    >
-                      {isSelected ? <Check className="w-3 h-3" aria-hidden="true" /> : null}
-                      <span>{isSelected ? 'Selected' : 'Select'}</span>
-                    </button>
+                  <div className="flex flex-wrap items-center gap-1.5 pt-2.5 border-t border-white/[0.06] text-[11px]">
+                    {!isSelected && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          cyberAudio.playClick();
+                          setSelectedEventId(ev.id);
+                        }}
+                        className="h-7 px-2.5 rounded-md bg-white/[0.05] hover:bg-white/[0.1] border border-white/[0.1] text-[#f3f1f7] font-medium cursor-pointer transition-colors"
+                      >
+                        Select
+                      </button>
+                    )}
 
                     {!isArchived && (
                       <button
@@ -1347,21 +1639,21 @@ export default function EventCheckInTab({ session, onShowToast, onForceReauth })
                         disabled={isDestructiveLocked}
                         title={syncError ? 'Resolve Sync Error before changing banner status' : undefined}
                         onClick={() => handleToggleBannerLive(ev)}
-                        className={`min-h-[32px] px-2.5 py-1 rounded-lg font-bold border flex items-center gap-1 cursor-pointer disabled:opacity-50 ${
+                        className={`h-7 px-2.5 rounded-md font-medium border flex items-center gap-1 cursor-pointer disabled:opacity-50 transition-colors ${
                           isLiveBanner
-                            ? 'bg-emerald-500/20 border-emerald-400/50 text-emerald-200 hover:bg-emerald-500/30'
-                            : 'bg-white/[0.04] border-white/15 text-slate-200 hover:border-[#FFD700]/50 hover:text-[#FFD700]'
+                            ? 'bg-emerald-500/[0.12] border-emerald-400/30 text-emerald-300 hover:bg-emerald-500/[0.2]'
+                            : 'bg-white/[0.03] border-white/[0.08] text-[#a8a0b8] hover:text-[#f3f1f7] hover:bg-white/[0.07]'
                         }`}
                       >
                         <Power className="w-3 h-3" aria-hidden="true" />
-                        <span>{isLiveBanner ? 'Banner: ON' : 'Set Live on Banner'}</span>
+                        <span>{isLiveBanner ? 'Live on banner' : 'Set live'}</span>
                       </button>
                     )}
 
                     <button
                       type="button"
                       onClick={() => openEditEventModal(ev)}
-                      className="min-h-[32px] px-2.5 py-1 rounded-lg bg-white/[0.04] hover:bg-white/[0.1] border border-white/10 text-slate-200 flex items-center gap-1 cursor-pointer"
+                      className="h-7 px-2 rounded-md bg-white/[0.03] hover:bg-white/[0.07] border border-white/[0.08] text-[#a8a0b8] hover:text-[#f3f1f7] flex items-center gap-1 cursor-pointer transition-colors"
                     >
                       <Edit3 className="w-3 h-3" aria-hidden="true" />
                       <span>Edit</span>
@@ -1377,7 +1669,7 @@ export default function EventCheckInTab({ session, onShowToast, onForceReauth })
                             cyberAudio.playClick();
                             setArchiveConfirmEvent({ event: ev, viaDelete: false });
                           }}
-                          className="min-h-[32px] px-2.5 py-1 rounded-lg bg-white/[0.04] hover:bg-white/[0.1] border border-white/10 text-slate-300 hover:text-amber-200 flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                          className="h-7 px-2 rounded-md bg-white/[0.03] hover:bg-white/[0.07] border border-white/[0.08] text-[#a8a0b8] hover:text-[#f3f1f7] flex items-center gap-1 cursor-pointer disabled:opacity-50 transition-colors"
                         >
                           <Archive className="w-3 h-3" aria-hidden="true" />
                           <span>Archive</span>
@@ -1392,9 +1684,9 @@ export default function EventCheckInTab({ session, onShowToast, onForceReauth })
                             setArchiveConfirmEvent({ event: ev, viaDelete: true });
                           }}
                           aria-label={`Archive and prepare delete for ${ev.title}`}
-                          className="min-h-[32px] px-2.5 py-1 rounded-lg bg-amber-500/10 hover:bg-amber-500/20 border border-amber-400/35 text-amber-200 flex items-center gap-1 cursor-pointer ml-auto disabled:opacity-50"
+                          className="h-7 px-2 rounded-md text-[#766e88] hover:text-rose-300 hover:bg-rose-500/[0.1] border border-transparent hover:border-rose-500/25 flex items-center gap-1 cursor-pointer ml-auto disabled:opacity-50 transition-colors"
                         >
-                          <Archive className="w-3 h-3" aria-hidden="true" />
+                          <Trash2 className="w-3 h-3" aria-hidden="true" />
                           <span>Delete</span>
                         </button>
                       </>
@@ -1405,7 +1697,7 @@ export default function EventCheckInTab({ session, onShowToast, onForceReauth })
                           disabled={isDestructiveLocked}
                           title={syncError ? 'Resolve Sync Error before restoring' : undefined}
                           onClick={() => handleRestoreArchivedEvent(ev)}
-                          className="min-h-[32px] px-2.5 py-1 rounded-lg bg-emerald-500/10 hover:bg-emerald-500/20 border border-emerald-400/35 text-emerald-200 flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                          className="h-7 px-2.5 rounded-md bg-emerald-500/[0.1] hover:bg-emerald-500/[0.2] border border-emerald-400/30 text-emerald-300 flex items-center gap-1 cursor-pointer disabled:opacity-50 transition-colors"
                         >
                           <RotateCcw className="w-3 h-3" aria-hidden="true" />
                           <span>Restore</span>
@@ -1421,10 +1713,10 @@ export default function EventCheckInTab({ session, onShowToast, onForceReauth })
                             setDeleteTargetEvent(ev);
                           }}
                           aria-label={`Delete permanently ${ev.title}`}
-                          className="min-h-[32px] px-2.5 py-1 rounded-lg bg-rose-500/10 hover:bg-rose-500/25 border border-rose-500/35 text-rose-300 flex items-center gap-1 cursor-pointer ml-auto disabled:opacity-50"
+                          className="h-7 px-2.5 rounded-md text-[#766e88] hover:text-rose-300 hover:bg-rose-500/[0.1] border border-transparent hover:border-rose-500/25 flex items-center gap-1 cursor-pointer ml-auto disabled:opacity-50 transition-colors"
                         >
                           <Trash2 className="w-3 h-3" aria-hidden="true" />
-                          <span>Delete Permanently</span>
+                          <span>Delete permanently</span>
                         </button>
                       </>
                     )}
@@ -1437,10 +1729,10 @@ export default function EventCheckInTab({ session, onShowToast, onForceReauth })
 
         {/* Collapsible Optional Google Sheets Mirror Settings */}
         {showSheetsPanel && (
-          <form onSubmit={handleSaveSheetsConfig} className="pt-4 mt-2 border-t border-white/10 grid grid-cols-1 md:grid-cols-12 gap-3 text-xs font-mono items-end">
+          <form onSubmit={handleSaveSheetsConfig} className="p-4 rounded-xl bg-[#110b1c] border border-white/[0.07] grid grid-cols-1 md:grid-cols-12 gap-3 text-xs items-end">
             <div className="md:col-span-6">
-              <label htmlFor="sheets-webhook-url" className="text-slate-300 block mb-1">
-                GOOGLE APPS SCRIPT WEB APP URL (OPTIONAL - <code className="text-emerald-300">google-apps-script/checkinWebhook.gs</code>):
+              <label htmlFor="sheets-webhook-url" className="text-[#a8a0b8] font-medium block mb-1.5">
+                Apps Script Web App URL (optional, <code className="admin-mono text-emerald-300/85">google-apps-script/checkinWebhook.gs</code>)
               </label>
               <input
                 id="sheets-webhook-url"
@@ -1448,96 +1740,131 @@ export default function EventCheckInTab({ session, onShowToast, onForceReauth })
                 value={sheetsConfig.webhookUrl || ''}
                 onChange={(e) => setSheetsConfig({ ...sheetsConfig, webhookUrl: e.target.value })}
                 placeholder="https://script.google.com/macros/s/.../exec"
-                className="glass-input w-full px-3 py-2 rounded-xl min-h-[40px] text-[11px]"
+                className="glass-input w-full px-3 h-9"
               />
             </div>
             <div className="md:col-span-3">
-              <label htmlFor="sheets-secret" className="text-slate-300 block mb-1">SHARED SECRET (OPTIONAL):</label>
+              <label htmlFor="sheets-secret" className="text-[#a8a0b8] font-medium block mb-1.5">Shared secret (optional)</label>
               <input
                 id="sheets-secret"
                 type="password"
                 value={sheetsConfig.secret || ''}
                 onChange={(e) => setSheetsConfig({ ...sheetsConfig, secret: e.target.value })}
                 placeholder="Optional passphrase"
-                className="glass-input w-full px-3 py-2 rounded-xl min-h-[40px] text-[11px]"
+                className="glass-input w-full px-3 h-9"
               />
             </div>
             <div className="md:col-span-3 flex gap-2">
               <button
                 type="submit"
-                className="min-h-[40px] px-3.5 rounded-xl bg-white/[0.06] hover:bg-white/[0.12] border border-white/15 text-white font-bold cursor-pointer"
+                className="h-9 px-3.5 rounded-lg bg-white/[0.04] hover:bg-white/[0.08] border border-white/[0.1] text-[#f3f1f7] font-medium cursor-pointer"
               >
-                SAVE URL
+                Save URL
               </button>
               <button
                 type="button"
                 disabled={isPushingSheets || !sheetsConfig.webhookUrl}
                 onClick={handlePushAllToSheet}
-                className="flex-1 min-h-[40px] px-3 rounded-xl btn-glass-gold font-bold text-[11px] cursor-pointer disabled:opacity-50"
+                className="flex-1 h-9 px-3 rounded-lg btn-glass-gold font-medium cursor-pointer disabled:opacity-50"
               >
-                {isPushingSheets ? 'PUSHING...' : 'PUSH ALL TO SHEET'}
+                {isPushingSheets ? 'Pushing...' : 'Push all'}
               </button>
             </div>
           </form>
         )}
-      </div>
+      </section>
 
-      {/* UNIFIED SIDE-BY-SIDE SCANNER + MANUAL ENTRY + LIVE ATTENDANCE LIST */}
+      {/* 2. UNIFIED SPLIT WORKSPACE: Scanner (340-360px) + Attendance Roster (fluid) */}
       {!selectedEvent ? (
-        <div className="glass-panel p-8 rounded-2xl border border-white/10 text-center space-y-3 font-mono">
-          <Calendar className="w-8 h-8 text-[#FFD700] mx-auto" aria-hidden="true" />
-          <div className="text-sm font-bold text-white">No Event Selected</div>
-          <p className="text-xs text-slate-400 max-w-md mx-auto">
-            Create or select an event in the manager above to enable QR scanning, fast manual check-in, and CSV export.
+        <div className="p-10 rounded-xl bg-[#110b1c] border border-white/[0.07] text-center space-y-2">
+          <Calendar className="w-6 h-6 text-[#766e88] mx-auto" aria-hidden="true" />
+          <div className="text-sm font-semibold text-[#f3f1f7]">No event selected</div>
+          <p className="text-xs text-[#766e88] max-w-md mx-auto">
+            Create or select an event above to enable QR scanning, manual check-in, and exports.
           </p>
         </div>
       ) : (
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
-          {/* LEFT COLUMN (5 cols): QR Camera Scanner + Toggleable Manual Entry / Raw QR */}
-          <div className="lg:col-span-5 glass-card p-5 rounded-2xl border border-white/10 space-y-4">
+        <div className="grid grid-cols-1 lg:grid-cols-[340px_minmax(0,1fr)] xl:grid-cols-[360px_minmax(0,1fr)] gap-5 items-start">
+          {/* LEFT PANEL: QR Scanner & Manual Check-In */}
+          <div className="bg-[#110b1c] p-4 sm:p-5 rounded-xl border border-white/[0.07] space-y-4 min-w-0">
             <div className="flex items-center justify-between gap-2">
-              <div>
-                <h4 className="font-mono text-xs font-bold text-white">CAMERA QR SCANNER</h4>
-                <p className="text-[10px] font-mono text-slate-400">
-                  1.5s cooldown • preserves original check-in timestamp
-                </p>
+              <div className="min-w-0">
+                <h3 className="font-['Space_Grotesk'] text-sm font-semibold text-[#f3f1f7]">QR Scanner</h3>
+                <p className="text-[11px] text-[#766e88]">1.5s scan cooldown</p>
               </div>
               {!isCameraRunning ? (
                 <button
                   type="button"
                   disabled={!selectedEventId}
                   onClick={startCamera}
-                  className="min-h-[38px] px-3.5 py-1.5 rounded-xl btn-primary-purple text-xs font-mono font-bold flex items-center gap-1.5 cursor-pointer shrink-0 disabled:opacity-50"
+                  className="h-8 px-3 rounded-lg btn-primary-purple text-xs font-medium flex items-center gap-1.5 cursor-pointer shrink-0 disabled:opacity-50"
                 >
                   <Camera className="w-3.5 h-3.5" aria-hidden="true" />
-                  <span>START CAMERA</span>
+                  <span>Start Camera</span>
                 </button>
               ) : (
                 <button
                   type="button"
                   onClick={stopCamera}
-                  className="min-h-[38px] px-3.5 py-1.5 rounded-xl bg-rose-500/20 border border-rose-500/40 text-rose-200 text-xs font-mono font-bold flex items-center gap-1.5 cursor-pointer shrink-0"
+                  className="h-8 px-3 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 border border-rose-400/35 text-rose-200 text-xs font-medium flex items-center gap-1.5 cursor-pointer shrink-0"
                 >
                   <CameraOff className="w-3.5 h-3.5" aria-hidden="true" />
-                  <span>STOP CAMERA</span>
+                  <span>Stop Camera</span>
                 </button>
               )}
             </div>
 
             {cameraError && (
-              <div className="p-3 rounded-xl bg-rose-500/15 border border-rose-500/30 text-rose-200 text-xs font-mono">
+              <div className="p-2.5 rounded-lg bg-rose-500/[0.08] border border-rose-500/25 text-rose-200 text-xs">
                 {cameraError}
               </div>
             )}
 
-            <div className="rounded-2xl overflow-hidden bg-black/85 border border-white/10 min-h-[210px] flex items-center justify-center relative">
+            {/* Per-device Gate / Staff label recorded as scannedBy */}
+            <div className="space-y-1">
+              <div className="flex items-center justify-between gap-2">
+                <label
+                  htmlFor="codx-gate-name-input"
+                  className="text-[11px] font-medium text-[#a8a0b8]"
+                >
+                  Gate / Staff name
+                </label>
+                <span className="text-[10px] text-[#766e88]">
+                  {sanitizeGateName(gateName).trim() ? 'Saved on this device' : 'Defaults to CODXADMIN'}
+                </span>
+              </div>
+              <div className="relative flex items-center">
+                <input
+                  id="codx-gate-name-input"
+                  type="text"
+                  value={gateName}
+                  onChange={(e) => setGateName(sanitizeGateName(e.target.value))}
+                  placeholder="e.g. Gate 1 - Juan"
+                  maxLength={40}
+                  autoComplete="nickname"
+                  className="w-full h-8 rounded-lg glass-input px-2.5 pr-7 text-xs text-[#f3f1f7] placeholder:text-[#766e88]/70"
+                />
+                {gateName && (
+                  <button
+                    type="button"
+                    onClick={() => setGateName('')}
+                    aria-label="Clear gate or staff name"
+                    title="Clear"
+                    className="absolute right-1.5 w-5 h-5 rounded flex items-center justify-center text-[#766e88] hover:text-[#f3f1f7] cursor-pointer"
+                  >
+                    <X className="w-3 h-3" aria-hidden="true" />
+                  </button>
+                )}
+              </div>
+            </div>
+
+            <div className="rounded-lg overflow-hidden bg-black/45 border border-white/[0.07] min-h-[190px] flex items-center justify-center relative">
               <div id={scannerRegionId} className="w-full" />
               {!isCameraRunning && (
                 <div className="absolute inset-0 flex flex-col items-center justify-center p-5 text-center pointer-events-none">
-                  <QrCode className="w-9 h-9 text-[#FFD700]/70 mb-2" aria-hidden="true" />
-                  <p className="text-xs font-mono text-slate-300">
-                    Tap <strong>START CAMERA</strong> to scan passes for{' '}
-                    <span className="text-[#FFD700]">{selectedEvent.title}</span>.
+                  <QrCode className="w-7 h-7 text-[#766e88] mb-2" aria-hidden="true" />
+                  <p className="text-xs text-[#a8a0b8]">
+                    Tap <span className="text-[#f3f1f7] font-medium">Start Camera</span> to scan
                   </p>
                 </div>
               )}
@@ -1547,53 +1874,53 @@ export default function EventCheckInTab({ session, onShowToast, onForceReauth })
             {scanResult && (
               <div
                 role="status"
-                className={`p-4 rounded-2xl border space-y-2 font-mono ${
+                className={`p-3.5 rounded-lg border space-y-2 text-xs ${
                   scanResult.status === 'checked_in'
-                    ? 'bg-emerald-500/12 border-emerald-400/55'
-                    : scanResult.status === 'already_checked_in' || scanResult.status === 'queued_offline'
-                      ? 'bg-amber-500/12 border-amber-400/55'
-                      : 'bg-rose-500/12 border-rose-400/55'
+                    ? 'bg-emerald-500/[0.08] border-emerald-400/30'
+                    : scanResult.status === 'already_checked_in' || scanResult.status === 'queued_offline' || scanResult.status === 'previously_checked_out'
+                      ? 'bg-amber-500/[0.08] border-amber-400/30'
+                      : 'bg-rose-500/[0.08] border-rose-400/30'
                 }`}
               >
-                <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-bold">
-                  <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center justify-between gap-2 font-medium">
+                  <div className="flex items-center gap-2 min-w-0">
                     {scanResult.status === 'error' ? (
                       <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0" aria-hidden="true" />
                     ) : (
                       <CheckCircle2
                         className={`w-4 h-4 shrink-0 ${
-                          scanResult.status === 'checked_in' ? 'text-emerald-400' : 'text-amber-300'
+                          scanResult.status === 'checked_in' ? 'text-emerald-400' : 'text-[#d9b85b]'
                         }`}
                         aria-hidden="true"
                       />
                     )}
                     <span
-                      className={
+                      className={`truncate ${
                         scanResult.status === 'checked_in'
                           ? 'text-emerald-300'
                           : scanResult.status === 'error'
                             ? 'text-rose-300'
                             : 'text-amber-200'
-                      }
+                      }`}
                     >
-                      [{scanResult.badgeLabel}] {scanResult.message}
+                      {scanResult.badgeLabel}: {scanResult.message}
                     </span>
                   </div>
                   {scanResult.verifiedTag === true && (
-                    <span className="text-[10px] px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 border border-emerald-400/40">
-                      VERIFIED ID
+                    <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300 border border-emerald-400/30">
+                      Verified
                     </span>
                   )}
                 </div>
 
                 {scanResult.syncLabel && (
                   <div
-                    className={`text-[10px] flex items-center gap-1.5 ${
+                    className={`text-[11px] flex items-center gap-1.5 ${
                       scanResult.syncFailed
                         ? 'text-rose-300'
                         : scanResult.cloudSynced
-                          ? 'text-emerald-300'
-                          : 'text-amber-200'
+                          ? 'text-emerald-300/90'
+                          : 'text-[#a8a0b8]'
                     }`}
                   >
                     {!scanResult.cloudSynced && !scanResult.syncFailed ? (
@@ -1611,37 +1938,66 @@ export default function EventCheckInTab({ session, onShowToast, onForceReauth })
                     <div className="text-[11px] text-[#FFD700] font-bold">
                       {scanResult.attendee.studentId} • {scanResult.attendee.course} {scanResult.attendee.section}
                     </div>
-                    <div className="text-[10px] text-slate-400 flex items-center justify-between">
+                    <div className="text-[10px] text-slate-400 flex flex-wrap items-center justify-between gap-2">
                       <span>{scanResult.attendee.role || 'Attendee'}</span>
-                      {scanResult.attendee.checkedInAt && (
-                        <span>
-                          Checked in: {formatTimeSafe(scanResult.attendee.checkedInAt)}
-                        </span>
-                      )}
+                      <span className="flex flex-wrap gap-x-2">
+                        {scanResult.attendee.checkedInAt && (
+                          <span>In: {formatTimeSafe(scanResult.attendee.checkedInAt)}</span>
+                        )}
+                        {scanResult.attendee.checkedOutAt && (
+                          <span className="text-amber-300">Out: {formatTimeSafe(scanResult.attendee.checkedOutAt)}</span>
+                        )}
+                      </span>
                     </div>
+                    {scanResult.status === 'previously_checked_out' && (
+                      <div className="pt-2 flex justify-end">
+                        <button
+                          type="button"
+                          disabled={isDestructiveLocked}
+                          onClick={() => handleUndoCheckOut(scanResult.attendee)}
+                          className="min-h-[34px] px-3 py-1 rounded-lg bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-400/45 text-emerald-200 font-bold text-[11px] flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                        >
+                          <Undo2 className="w-3.5 h-3.5" aria-hidden="true" />
+                          <span>Undo Check-Out</span>
+                        </button>
+                      </div>
+                    )}
+                    {scanResult.status === 'previously_archived' && (
+                      <div className="pt-2 flex justify-end">
+                        <button
+                          type="button"
+                          disabled={isDestructiveLocked}
+                          onClick={() => handleRestoreArchivedAttendee(scanResult.attendee)}
+                          className="min-h-[34px] px-3 py-1 rounded-lg bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-400/45 text-emerald-200 font-bold text-[11px] flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                        >
+                          <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
+                          <span>Restore</span>
+                        </button>
+                      </div>
+                    )}
                   </div>
                 )}
               </div>
             )}
 
-            {/* Toggleable Manual Entry vs Raw QR / Hardware Scanner */}
-            <div className="pt-2 border-t border-white/10 space-y-3">
+            {/* Clean Single-Line Mode Switcher + Manual Form */}
+            <div className="pt-3 border-t border-white/[0.06] space-y-3">
               <div className="flex items-center justify-between gap-2">
-                <div className="inline-flex rounded-xl p-1 bg-black/45 border border-white/10 text-[11px] font-mono">
+                <div className="inline-flex p-0.5 rounded-lg bg-white/[0.04] border border-white/[0.06] shrink-0">
                   <button
                     type="button"
                     onClick={() => {
                       cyberAudio.playClick();
                       setEntryMode('manual');
                     }}
-                    className={`px-3 py-1.5 rounded-lg font-bold flex items-center gap-1.5 cursor-pointer transition-all ${
+                    className={`h-7 px-2.5 rounded-md text-xs font-medium whitespace-nowrap flex items-center gap-1.5 cursor-pointer transition-colors ${
                       entryMode === 'manual'
-                        ? 'bg-[#6D28D9] text-white shadow'
-                        : 'text-slate-300 hover:text-white'
+                        ? 'bg-[#231936] text-[#f3f1f7]'
+                        : 'text-[#a8a0b8] hover:text-[#f3f1f7]'
                     }`}
                   >
-                    <UserPlus className="w-3.5 h-3.5 text-[#FFD700]" aria-hidden="true" />
-                    <span>Manual Entry</span>
+                    <UserPlus className="w-3.5 h-3.5 opacity-80" aria-hidden="true" />
+                    <span>Manual</span>
                   </button>
                   <button
                     type="button"
@@ -1649,14 +2005,14 @@ export default function EventCheckInTab({ session, onShowToast, onForceReauth })
                       cyberAudio.playClick();
                       setEntryMode('raw');
                     }}
-                    className={`px-3 py-1.5 rounded-lg font-bold flex items-center gap-1.5 cursor-pointer transition-all ${
+                    className={`h-7 px-2.5 rounded-md text-xs font-medium whitespace-nowrap flex items-center gap-1.5 cursor-pointer transition-colors ${
                       entryMode === 'raw'
-                        ? 'bg-[#6D28D9] text-white shadow'
-                        : 'text-slate-300 hover:text-white'
+                        ? 'bg-[#231936] text-[#f3f1f7]'
+                        : 'text-[#a8a0b8] hover:text-[#f3f1f7]'
                     }`}
                   >
-                    <Keyboard className="w-3.5 h-3.5 text-[#FFD700]" aria-hidden="true" />
-                    <span>Raw QR / Scanner</span>
+                    <Keyboard className="w-3.5 h-3.5 opacity-80" aria-hidden="true" />
+                    <span>QR / Code</span>
                   </button>
                 </div>
 
@@ -1664,26 +2020,26 @@ export default function EventCheckInTab({ session, onShowToast, onForceReauth })
                   <button
                     type="button"
                     onClick={openOptionsModal}
-                    className="px-2.5 py-1.5 rounded-lg bg-white/[0.04] hover:bg-white/[0.1] border border-white/15 text-[#FFD700] font-mono text-[10px] font-bold flex items-center gap-1 cursor-pointer"
+                    className="h-7 px-2 rounded-md text-[11px] font-medium text-[#a8a0b8] hover:text-[#d9b85b] flex items-center gap-1 cursor-pointer whitespace-nowrap transition-colors"
                   >
                     <SlidersHorizontal className="w-3 h-3" aria-hidden="true" />
-                    <span>Edit Courses &amp; Blocks</span>
+                    <span>Courses &amp; blocks</span>
                   </button>
                 )}
               </div>
 
               {entryMode === 'manual' ? (
-                <form onSubmit={handleManualEntrySubmit} className="space-y-2.5 text-xs font-mono">
+                <form onSubmit={handleManualEntrySubmit} className="space-y-3 text-xs">
                   {manualFormError && (
-                    <div role="alert" className="p-2.5 rounded-xl bg-rose-500/15 border border-rose-500/35 text-rose-200 text-[11px]">
+                    <div role="alert" className="p-2.5 rounded-lg bg-rose-500/[0.08] border border-rose-500/25 text-rose-200 text-[11px]">
                       {manualFormError}
                     </div>
                   )}
 
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  <div className="space-y-2.5">
                     <div>
-                      <label htmlFor="m-student-id" className="text-slate-300 block mb-1">
-                        STUDENT ID *
+                      <label htmlFor="m-student-id" className="text-[#a8a0b8] font-medium block mb-1">
+                        Student ID <span className="text-rose-400">*</span>
                       </label>
                       <input
                         id="m-student-id"
@@ -1693,18 +2049,18 @@ export default function EventCheckInTab({ session, onShowToast, onForceReauth })
                         value={manualStudentId}
                         onChange={(e) => setManualStudentId(e.target.value)}
                         placeholder="e.g. 2024001234"
-                        className="glass-input w-full px-3 py-2 rounded-xl min-h-[40px]"
+                        className="glass-input admin-mono w-full px-3 h-9"
                       />
                       {manualStudentId.trim() && (
-                        <span className="text-[10px] text-slate-400 block mt-0.5">
-                          ID: <strong className="text-[#FFD700]">{normalizeStudentId(manualStudentId) || '...'}</strong>
+                        <span className="text-[11px] text-[#766e88] block mt-1">
+                          Normalized: <strong className="admin-mono text-[#d9b85b]">{normalizeStudentId(manualStudentId) || '...'}</strong>
                         </span>
                       )}
                     </div>
 
                     <div>
-                      <label htmlFor="m-full-name" className="text-slate-300 block mb-1">
-                        FULL NAME (OPTIONAL)
+                      <label htmlFor="m-full-name" className="text-[#a8a0b8] font-medium block mb-1">
+                        Full name
                       </label>
                       <input
                         id="m-full-name"
@@ -1713,19 +2069,19 @@ export default function EventCheckInTab({ session, onShowToast, onForceReauth })
                         value={manualFullName}
                         onChange={(e) => setManualFullName(e.target.value)}
                         placeholder="Leave blank for Walk-in"
-                        className="glass-input w-full px-3 py-2 rounded-xl min-h-[40px]"
+                        className="glass-input w-full px-3 h-9"
                       />
                     </div>
                   </div>
 
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                    <div>
-                      <label htmlFor="m-course" className="text-slate-300 block mb-1">COURSE</label>
+                  <div className="grid grid-cols-2 gap-2.5">
+                    <div className="min-w-0">
+                      <label htmlFor="m-course" className="text-[#a8a0b8] font-medium block mb-1">Course</label>
                       <select
                         id="m-course"
                         value={manualCourse}
                         onChange={(e) => setManualCourse(e.target.value)}
-                        className="glass-input w-full px-2.5 py-2 rounded-xl bg-[#120a22] min-h-[40px]"
+                        className="glass-input w-full px-2.5 h-9 bg-[#090510]"
                       >
                         {checkinOptions.courses.map((c) => (
                           <option key={c} value={c}>{c}</option>
@@ -1741,18 +2097,18 @@ export default function EventCheckInTab({ session, onShowToast, onForceReauth })
                           onChange={(e) => setManualCustomCourse(e.target.value)}
                           placeholder="Type course..."
                           aria-label="Custom course"
-                          className="glass-input w-full px-3 py-1.5 rounded-xl mt-1.5 text-[11px]"
+                          className="glass-input w-full px-3 h-8 mt-1.5 text-[11px]"
                         />
                       )}
                     </div>
 
-                    <div>
-                      <label htmlFor="m-block" className="text-slate-300 block mb-1">BLOCK / SECTION</label>
+                    <div className="min-w-0">
+                      <label htmlFor="m-block" className="text-[#a8a0b8] font-medium block mb-1">Block / section</label>
                       <select
                         id="m-block"
                         value={manualBlock}
                         onChange={(e) => setManualBlock(e.target.value)}
-                        className="glass-input w-full px-2.5 py-2 rounded-xl bg-[#120a22] min-h-[40px]"
+                        className="glass-input w-full px-2.5 h-9 bg-[#090510]"
                       >
                         {checkinOptions.blocks.map((b) => (
                           <option key={b} value={b}>{b}</option>
@@ -1766,9 +2122,9 @@ export default function EventCheckInTab({ session, onShowToast, onForceReauth })
                           maxLength={20}
                           value={manualCustomBlock}
                           onChange={(e) => setManualCustomBlock(e.target.value)}
-                          placeholder="Type block/section..."
+                          placeholder="Type block..."
                           aria-label="Custom block or section"
-                          className="glass-input w-full px-3 py-1.5 rounded-xl mt-1.5 text-[11px]"
+                          className="glass-input w-full px-3 h-8 mt-1.5 text-[11px]"
                         />
                       )}
                     </div>
@@ -1777,15 +2133,15 @@ export default function EventCheckInTab({ session, onShowToast, onForceReauth })
                   <button
                     type="submit"
                     disabled={isSubmittingManual || !selectedEventId}
-                    className="w-full min-h-[42px] py-2 rounded-xl btn-glass-gold font-bold cursor-pointer disabled:opacity-50"
+                    className="w-full h-9 rounded-lg btn-glass-gold font-medium cursor-pointer disabled:opacity-50"
                   >
-                    {isSubmittingManual ? 'SAVING CHECK-IN...' : 'CHECK IN'}
+                    {isSubmittingManual ? 'Saving check-in...' : 'Check in attendee'}
                   </button>
                 </form>
               ) : (
-                <form onSubmit={handleRawQrSubmit} className="space-y-2 text-xs font-mono">
-                  <label htmlFor="manual-qr-input" className="text-slate-400 block text-[11px]">
-                    PASTE QR STRING OR HARDWARE SCANNER INPUT:
+                <form onSubmit={handleRawQrSubmit} className="space-y-2 text-xs">
+                  <label htmlFor="manual-qr-input" className="text-[#a8a0b8] font-medium block">
+                    Paste QR string or hardware scanner input
                   </label>
                   <div className="flex gap-2">
                     <input
@@ -1794,14 +2150,14 @@ export default function EventCheckInTab({ session, onShowToast, onForceReauth })
                       value={manualQr}
                       onChange={(e) => setManualQr(e.target.value)}
                       placeholder="CODX|2024001234|Juan Dela Cruz|BSCS-SE|CS21"
-                      className="glass-input flex-1 min-w-0 px-3 py-2 rounded-xl min-h-[40px] text-[11px]"
+                      className="glass-input admin-mono flex-1 min-w-0 px-3 h-9 text-[11px]"
                     />
                     <button
                       type="submit"
                       disabled={!selectedEventId}
-                      className="min-h-[40px] px-4 rounded-xl btn-glass-gold font-bold cursor-pointer shrink-0 disabled:opacity-50"
+                      className="h-9 px-3 rounded-lg btn-glass-gold font-medium cursor-pointer shrink-0 disabled:opacity-50"
                     >
-                      CHECK IN
+                      Check in
                     </button>
                   </div>
                 </form>
@@ -1809,45 +2165,52 @@ export default function EventCheckInTab({ session, onShowToast, onForceReauth })
             </div>
           </div>
 
-          {/* RIGHT COLUMN (7 cols): Live Checked-In Attendees List + Sync Recovery */}
-          <div className="lg:col-span-7 space-y-3">
-            <div className="glass-card p-4 rounded-2xl border border-white/10 space-y-3">
-              {/* Active Event ID & Last Server Sync bar */}
-              <div className="flex flex-wrap items-center justify-between gap-2 pb-2.5 border-b border-white/[0.06] text-[11px] font-mono">
-                <div className="flex flex-wrap items-center gap-2">
-                  <span className="text-slate-400">
-                    Event ID: <code className="text-[#FFD700] font-bold">{selectedEvent.id}</code>
-                  </span>
-                  <span className="text-slate-600">•</span>
-                  <span className="text-slate-300">
-                    Last server sync: <strong className="text-emerald-300">{formatSyncClock(lastServerSyncAt)}</strong>
-                  </span>
-                </div>
-                <span className="text-[10px] text-purple-300 truncate max-w-[260px]" title={selectedEvent.title}>
-                  {selectedEvent.title}
-                </span>
-              </div>
-
-              {/* Headcount, Sync Now, Export Excel / CSV, and Pause Live List */}
+          {/* RIGHT PANEL: Attendance Table (generous width, single hairline border) */}
+          <div className="bg-[#110b1c] rounded-xl border border-white/[0.07] overflow-hidden min-w-0">
+            <div className="p-4 border-b border-white/[0.06] space-y-3">
+              {/* Single-Row Toolbar on Desktop */}
               {(() => {
-                const isFilteredView = searchQuery.trim() !== '' || courseFilter !== 'ALL';
+                const isFilteredView = searchQuery.trim() !== '' || courseFilter !== 'ALL' || statusFilter !== 'ALL';
+                const rosterWalFallback = walEntries.filter((x) => x.status !== 'archived');
                 const exportRows = displayedCheckIns.length > 0
                   ? displayedCheckIns
-                  : (isFilteredView ? [] : walEntries);
+                  : (isFilteredView ? [] : rosterWalFallback);
+                const expInCount = exportRows.filter((r) => r.status !== 'checked_out').length;
+                const expOutCount = exportRows.filter((r) => r.status === 'checked_out').length;
                 const eventExportMeta = selectedEvent || { id: selectedEventId || 'attendance', title: selectedEventId || 'CODX Event' };
                 const scopeNote = isFilteredView
-                  ? `Filtered view (${exportRows.length})`
-                  : `All attendees (${exportRows.length})`;
+                  ? `Filtered view (${exportRows.length}) -- ${expInCount} in, ${expOutCount} checked out`
+                  : `All attendees (${exportRows.length}) -- ${expInCount} in, ${expOutCount} checked out`;
 
                 return (
-                  <div className="space-y-1.5">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <div className="px-3.5 py-2 rounded-xl bg-[#6D28D9]/25 border border-[#FFD700]/40 font-mono text-xs">
-                          <span className="text-slate-300">CHECKED IN: </span>
-                          <strong className="text-[#FFD700] text-sm">{checkIns.length}</strong>
+                  <div className="space-y-2.5">
+                    <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-2.5">
+                      <div className="min-w-0 space-y-0.5">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <h3 className="font-['Space_Grotesk'] text-sm font-semibold text-[#f3f1f7]">
+                            Attendance
+                          </h3>
+                          <span className="text-xs font-medium text-[#f3f1f7] admin-mono">
+                            {rosterCheckIns.length} attendee{rosterCheckIns.length === 1 ? '' : 's'}
+                          </span>
+                          <span className="inline-flex items-center gap-1.5 text-[11px]">
+                            <span className="px-1.5 py-0.5 rounded-full bg-white/[0.05] text-[#a8a0b8] admin-mono">
+                              {stillInCount} in
+                            </span>
+                            <span className="text-[#766e88]" aria-hidden="true">&middot;</span>
+                            <span className="px-1.5 py-0.5 rounded-full bg-emerald-500/[0.1] text-emerald-300/90 admin-mono">
+                              {checkedOutCount} out
+                            </span>
+                          </span>
                         </div>
+                        <div className="text-[11px] text-[#766e88] flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                          <span className="admin-mono text-[#a8a0b8]">{selectedEvent.id}</span>
+                          <span aria-hidden="true">&middot;</span>
+                          <span>Last sync <span className="admin-mono text-[#a8a0b8]">{formatSyncClock(lastServerSyncAt)}</span></span>
+                        </div>
+                      </div>
 
+                      <div className="flex flex-wrap items-center gap-1.5 shrink-0">
                         <button
                           type="button"
                           disabled={isManualSyncing}
@@ -1855,10 +2218,52 @@ export default function EventCheckInTab({ session, onShowToast, onForceReauth })
                             cyberAudio.playClick();
                             handleForceServerSync({ isAutoWake: false });
                           }}
-                          className="min-h-[38px] px-3 py-1.5 rounded-xl bg-white/[0.04] hover:bg-white/[0.1] border border-white/15 text-slate-200 hover:text-[#FFD700] font-mono text-xs font-bold flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                          className="h-8 px-2.5 rounded-lg bg-white/[0.03] hover:bg-white/[0.07] border border-white/[0.08] text-[#e8e4f0] text-xs font-medium flex items-center gap-1.5 cursor-pointer disabled:opacity-50 whitespace-nowrap transition-colors"
                         >
-                          <RefreshCw className={`w-3.5 h-3.5 text-[#FFD700] ${isManualSyncing ? 'animate-spin' : ''}`} aria-hidden="true" />
-                          <span>{isManualSyncing ? 'SYNCING...' : 'SYNC NOW'}</span>
+                          <RefreshCw className={`w-3.5 h-3.5 ${isManualSyncing ? 'animate-spin text-[#d9b85b]' : 'text-[#a8a0b8]'}`} aria-hidden="true" />
+                          <span>{isManualSyncing ? 'Syncing...' : 'Sync'}</span>
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => {
+                            cyberAudio.playClick();
+                            setIsListPaused((prev) => !prev);
+                          }}
+                          aria-pressed={isListPaused}
+                          className={`h-8 px-2.5 rounded-lg text-xs font-medium border flex items-center gap-1.5 cursor-pointer whitespace-nowrap transition-colors ${
+                            isListPaused
+                              ? 'bg-amber-500/[0.12] border-amber-400/35 text-amber-200'
+                              : 'bg-white/[0.03] hover:bg-white/[0.07] border-white/[0.08] text-[#e8e4f0]'
+                          }`}
+                          title="Pause live Firestore reads on extra rush-hour scanning phones"
+                        >
+                          {isListPaused ? (
+                            <>
+                              <Play className="w-3.5 h-3.5 text-emerald-400" aria-hidden="true" />
+                              <span>Resume</span>
+                            </>
+                          ) : (
+                            <>
+                              <Pause className="w-3.5 h-3.5 text-[#a8a0b8]" aria-hidden="true" />
+                              <span>Pause</span>
+                            </>
+                          )}
+                        </button>
+
+                        <button
+                          type="button"
+                          disabled={exportRows.length === 0}
+                          onClick={() => {
+                            cyberAudio.playClick();
+                            const file = exportAttendanceCsv(exportRows, eventExportMeta);
+                            if (onShowToast) onShowToast(`CSV exported: ${file}`);
+                          }}
+                          title={`Download UTF-8 CSV (${scopeNote})`}
+                          className="h-8 px-2.5 rounded-lg bg-white/[0.03] hover:bg-white/[0.07] border border-white/[0.08] text-[#e8e4f0] text-xs font-medium flex items-center gap-1.5 cursor-pointer disabled:opacity-40 whitespace-nowrap transition-colors"
+                        >
+                          <Download className="w-3.5 h-3.5 text-[#a8a0b8]" aria-hidden="true" />
+                          <span>CSV</span>
                         </button>
 
                         <button
@@ -1880,7 +2285,7 @@ export default function EventCheckInTab({ session, onShowToast, onForceReauth })
                             }
                           }}
                           title={`Export styled 2-sheet Excel workbook (${scopeNote})`}
-                          className="min-h-[38px] px-3.5 py-1.5 rounded-xl bg-[#FFD700] hover:bg-[#ffe44d] text-[#0a0414] font-mono text-xs font-extrabold flex items-center gap-1.5 shadow-[0_0_16px_rgba(255,215,0,0.28)] transition-all active:scale-[0.98] cursor-pointer disabled:opacity-50"
+                          className="h-8 px-3 rounded-lg bg-[#d9b85b]/15 hover:bg-[#d9b85b]/25 border border-[#d9b85b]/45 text-[#e5c870] text-xs font-medium flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-40 whitespace-nowrap"
                         >
                           {isExportingXlsx ? (
                             <>
@@ -1890,117 +2295,120 @@ export default function EventCheckInTab({ session, onShowToast, onForceReauth })
                           ) : (
                             <>
                               <FileSpreadsheet className="w-3.5 h-3.5" aria-hidden="true" />
-                              <span>Export Excel (.xlsx)</span>
+                              <span>Export .xlsx</span>
                             </>
                           )}
                         </button>
-
-                        <button
-                          type="button"
-                          disabled={exportRows.length === 0}
-                          onClick={() => {
-                            cyberAudio.playClick();
-                            const file = exportAttendanceCsv(exportRows, eventExportMeta);
-                            if (onShowToast) onShowToast(`CSV exported: ${file}`);
-                          }}
-                          title={`Download UTF-8 CSV (${scopeNote})`}
-                          className="min-h-[38px] px-3 py-1.5 rounded-xl btn-glass-gold font-mono text-xs font-bold flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
-                        >
-                          <Download className="w-3.5 h-3.5 text-[#FFD700]" aria-hidden="true" />
-                          <span>CSV</span>
-                        </button>
                       </div>
-
-                      <button
-                        type="button"
-                        onClick={() => {
-                          cyberAudio.playClick();
-                          setIsListPaused((prev) => !prev);
-                        }}
-                        aria-pressed={isListPaused}
-                        className={`min-h-[38px] px-3 py-1.5 rounded-xl font-mono text-xs font-bold border flex items-center gap-1.5 cursor-pointer transition-all ${
-                          isListPaused
-                            ? 'bg-amber-500/20 border-amber-400/50 text-amber-200'
-                            : 'bg-white/[0.04] border-white/15 text-slate-300 hover:text-white'
-                        }`}
-                        title="Pause live Firestore reads on extra rush-hour scanning phones"
-                      >
-                        {isListPaused ? (
-                          <>
-                            <Play className="w-3.5 h-3.5 text-emerald-400" aria-hidden="true" />
-                            <span>RESUME LIVE LIST</span>
-                          </>
-                        ) : (
-                          <>
-                            <Pause className="w-3.5 h-3.5 text-[#FFD700]" aria-hidden="true" />
-                            <span>PAUSE LIVE LIST</span>
-                          </>
-                        )}
-                      </button>
                     </div>
 
-                    <div className="text-[10px] font-mono text-slate-400">
-                      Export scope: <strong className="text-slate-200">{scopeNote}</strong> • Timezone: Asia/Manila (12h)
+                    <div className="text-[11px] text-[#766e88]">
+                      Export scope: <span className="text-[#a8a0b8]">{scopeNote}</span> &middot; Asia/Manila (12h)
                     </div>
                   </div>
                 );
               })()}
 
-              {/* Filter, Client-Side Sort & Search */}
-              <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5 text-xs font-mono">
+              {/* Filter, Status, Client-Side Sort & Search */}
+              <div className="grid grid-cols-1 sm:grid-cols-12 gap-2 text-xs">
                 <div className="sm:col-span-5 relative">
-                  <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" aria-hidden="true" />
+                  <Search className="w-3.5 h-3.5 text-[#766e88] absolute left-3 top-1/2 -translate-y-1/2" aria-hidden="true" />
                   <input
                     type="text"
                     value={searchQuery}
                     onChange={(e) => setSearchQuery(e.target.value)}
-                    aria-label="Search checked-in attendees"
+                    aria-label="Search attendees"
                     placeholder="Search ID, name, section..."
-                    className="glass-input w-full pl-9 pr-3 py-2 rounded-xl min-h-[40px]"
+                    className="glass-input w-full pl-8 pr-3 h-9"
                   />
                 </div>
 
-                <div className="sm:col-span-3">
+                <div className="sm:col-span-2">
                   <select
                     value={courseFilter}
                     onChange={(e) => setCourseFilter(e.target.value)}
                     aria-label="Filter by course"
-                    className="glass-input w-full px-2.5 py-2 rounded-xl bg-[#120a22] min-h-[40px]"
+                    className="glass-input w-full px-2 h-9 bg-[#090510]"
                   >
                     {coursesFilterOptions.map((c) => (
                       <option key={c} value={c}>
-                        {c === 'ALL' ? 'All Courses' : c}
+                        {c === 'ALL' ? 'All courses' : c}
                       </option>
                     ))}
                   </select>
                 </div>
 
-                <div className="sm:col-span-4">
+                <div className="sm:col-span-2">
+                  <select
+                    value={statusFilter}
+                    onChange={(e) => setStatusFilter(e.target.value)}
+                    aria-label="Filter by attendance status"
+                    className="glass-input w-full px-2 h-9 bg-[#090510]"
+                  >
+                    <option value="ALL">All status</option>
+                    <option value="checked_in">Still in</option>
+                    <option value="checked_out">Checked out</option>
+                  </select>
+                </div>
+
+                <div className="sm:col-span-3">
                   <select
                     value={sortBy}
                     onChange={(e) => setSortBy(e.target.value)}
-                    aria-label="Sort checked-in attendees"
-                    className="glass-input w-full px-2.5 py-2 rounded-xl bg-[#120a22] min-h-[40px]"
+                    aria-label="Sort attendees"
+                    className="glass-input w-full px-2 h-9 bg-[#090510]"
                   >
-                    <option value="newest">Sort: Newest First</option>
-                    <option value="oldest">Sort: Oldest First</option>
-                    <option value="name-asc">Sort: Name A-Z</option>
-                    <option value="name-desc">Sort: Name Z-A</option>
-                    <option value="student-id">Sort: Student ID</option>
+                    <option value="newest">Newest first</option>
+                    <option value="oldest">Oldest first</option>
+                    <option value="name-asc">Name A-Z</option>
+                    <option value="name-desc">Name Z-A</option>
+                    <option value="student-id">Student ID</option>
                   </select>
                 </div>
               </div>
             </div>
 
-            {/* Live Attendance Table */}
-            <div className="glass-panel rounded-2xl border border-white/10 overflow-hidden">
+            {/* Inline Quick-Undo Check-Out Bar */}
+            {undoBanner && (
+              <div
+                role="status"
+                aria-live="polite"
+                className="mx-4 mt-3 px-3.5 py-2 rounded-lg bg-emerald-500/[0.08] border border-emerald-400/30 text-emerald-200 text-xs flex flex-wrap items-center justify-between gap-2"
+              >
+                <span className="min-w-0 break-words">
+                  Checked out <strong className="text-[#f3f1f7]">{undoBanner.row.name || undoBanner.row.studentId}</strong> at <span className="admin-mono">{undoBanner.timeLabel}</span>.
+                </span>
+                <div className="flex items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    disabled={isDestructiveLocked}
+                    onClick={() => handleUndoCheckOut(undoBanner.row)}
+                    className="h-7 px-2.5 rounded-md bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-400/35 text-emerald-100 font-medium text-xs flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                  >
+                    <Undo2 className="w-3 h-3" aria-hidden="true" />
+                    <span>Undo</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setUndoBanner(null)}
+                    aria-label="Dismiss undo notice"
+                    className="p-1 text-emerald-200/70 hover:text-white cursor-pointer"
+                  >
+                    <X className="w-3.5 h-3.5" aria-hidden="true" />
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {/* Live Attendance Table (Desktop Table + Mobile Stacked Cards) */}
+            <div>
               {isListPaused && (
-                <div className="px-4 py-2 bg-amber-500/15 border-b border-amber-400/30 text-[11px] font-mono text-amber-200 flex items-center justify-between">
+                <div className="px-4 py-2 bg-amber-500/[0.08] border-b border-amber-400/20 text-xs text-amber-200 flex items-center justify-between">
                   <span>Live listener paused (0 Firestore list reads while paused).</span>
                   <button
                     type="button"
                     onClick={() => setIsListPaused(false)}
-                    className="underline font-bold cursor-pointer"
+                    className="underline font-medium cursor-pointer"
                   >
                     Resume
                   </button>
@@ -2008,66 +2416,347 @@ export default function EventCheckInTab({ session, onShowToast, onForceReauth })
               )}
 
               {isLoadingAttendance && checkIns.length === 0 ? (
-                <div className="p-8 text-center text-xs font-mono text-slate-400">
-                  Loading attendance for <strong className="text-[#FFD700]">{selectedEvent.id}</strong>...
+                <div className="p-10 text-center text-xs text-[#766e88]">
+                  Loading attendance for <span className="admin-mono text-[#a8a0b8]">{selectedEvent.id}</span>...
                 </div>
               ) : displayedCheckIns.length === 0 ? (
-                <div className="p-8 text-center text-xs font-mono text-slate-400">
-                  No checked-in attendees match your filter yet.
+                <div className="p-10 text-center text-xs text-[#766e88]">
+                  No attendees match your filter yet.
                 </div>
               ) : (
-                <div className="overflow-x-auto max-h-[460px] overflow-y-auto">
-                  <table className="w-full text-left font-mono text-xs">
-                    <thead className="bg-white/[0.04] border-b border-white/10 text-slate-300 sticky top-0">
-                      <tr>
-                        <th className="px-3.5 py-3">STUDENT ID</th>
-                        <th className="px-3.5 py-3">FULL NAME</th>
-                        <th className="px-3.5 py-3">COURSE / SEC</th>
-                        <th className="px-3.5 py-3">CHECKED IN</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-white/[0.06]">
-                      {displayedCheckIns.map((row) => (
-                        <tr key={row.id} className="hover:bg-white/[0.02]">
-                          <td className="px-3.5 py-2.5 text-[#FFD700] font-bold whitespace-nowrap">
-                            {row.studentId}
-                          </td>
-                          <td className="px-3.5 py-2.5 text-white">
-                            <div className="flex items-center gap-1.5">
-                              <span>{row.name || 'Walk-in'}</span>
-                              {row.source === 'manual' && (
-                                <span className="text-[9px] px-1.5 py-0.2 rounded bg-purple-500/20 border border-purple-400/35 text-purple-200">
-                                  MANUAL
-                                </span>
-                              )}
-                            </div>
-                            {row.role && row.role !== 'Attendee / Non-Member' && (
-                              <span className="text-[10px] text-purple-300">{row.role}</span>
-                            )}
-                          </td>
-                          <td className="px-3.5 py-2.5 text-slate-200 whitespace-nowrap">
-                            {row.course} • {row.section}
-                          </td>
-                          <td
-                            className="px-3.5 py-2.5 text-slate-300 whitespace-nowrap"
-                            title={`${formatTimeSafe(row?.checkedInAt || row?.clientCheckedInAt, !row?.checkedInAt && !row?.clientCheckedInAt && row?.hasPendingWrites)} (${formatDateSafe(row?.checkedInAt || row?.clientCheckedInAt, !row?.checkedInAt && !row?.clientCheckedInAt && row?.hasPendingWrites)})`}
-                          >
-                            <div className="leading-tight">
-                              <span>{formatTimeSafe(row?.checkedInAt || row?.clientCheckedInAt, !row?.checkedInAt && !row?.clientCheckedInAt && row?.hasPendingWrites)}</span>
-                              {row?.hasPendingWrites && (
-                                <span className="ml-1.5 text-[10px] px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-200 border border-amber-400/35">
-                                  Syncing...
-                                </span>
-                              )}
-                            </div>
-                            <div className="text-[10px] text-slate-500">
-                              {formatDateSafe(row?.checkedInAt || row?.clientCheckedInAt, !row?.checkedInAt && !row?.clientCheckedInAt && row?.hasPendingWrites)}
-                            </div>
-                          </td>
+                <>
+                  {/* Desktop Table */}
+                  <div className="hidden md:block overflow-x-auto max-h-[500px] overflow-y-auto">
+                    <table className="w-full text-left text-xs border-collapse">
+                      <thead className="bg-[#0d0816] border-b border-white/[0.06] text-[11px] uppercase tracking-wider font-medium text-[#766e88] sticky top-0 z-10">
+                        <tr>
+                          <th className="px-4 py-2.5 font-medium whitespace-nowrap">Student ID</th>
+                          <th className="px-3 py-2.5 font-medium">Name</th>
+                          <th className="px-3 py-2.5 font-medium whitespace-nowrap">Course / Sec</th>
+                          <th className="px-3 py-2.5 font-medium whitespace-nowrap">Checked In</th>
+                          <th className="px-3 py-2.5 font-medium whitespace-nowrap">Checked Out</th>
+                          <th className="px-4 py-2.5 font-medium text-right whitespace-nowrap">Actions</th>
                         </tr>
+                      </thead>
+                      <tbody className="divide-y divide-white/[0.05]">
+                        {displayedCheckIns.map((row) => {
+                          const isOut = row.status === 'checked_out';
+                          return (
+                            <tr
+                              key={row.id}
+                              className={
+                                isOut
+                                  ? 'bg-emerald-500/[0.06] border-l-2 border-l-emerald-400/70 hover:bg-emerald-500/[0.09] transition-colors'
+                                  : 'hover:bg-white/[0.025] transition-colors'
+                              }
+                            >
+                              <td className="px-4 py-2.5 admin-mono text-[#d9b85b] font-medium whitespace-nowrap">
+                                {row.studentId}
+                              </td>
+                              <td className="px-3 py-2.5 text-[#f3f1f7]">
+                                <div className="flex flex-wrap items-center gap-1.5 font-medium">
+                                  <span>{row.name || 'Walk-in'}</span>
+                                  {row.source === 'manual' && (
+                                    <span className="text-[10px] px-1.5 py-0.5 rounded bg-white/[0.05] border border-white/[0.08] text-[#a8a0b8] font-normal">
+                                      Manual
+                                    </span>
+                                  )}
+                                </div>
+                                {((row.role && row.role !== 'Attendee / Non-Member') ||
+                                  (row.scannedBy && row.scannedBy !== 'CODXADMIN')) && (
+                                  <div className="text-[11px] text-[#766e88] flex flex-wrap items-center gap-x-1.5">
+                                    {row.role && row.role !== 'Attendee / Non-Member' && (
+                                      <span>{row.role}</span>
+                                    )}
+                                    {row.role && row.role !== 'Attendee / Non-Member' && row.scannedBy && row.scannedBy !== 'CODXADMIN' && (
+                                      <span aria-hidden="true">&middot;</span>
+                                    )}
+                                    {row.scannedBy && row.scannedBy !== 'CODXADMIN' && (
+                                      <span>by {row.scannedBy}</span>
+                                    )}
+                                  </div>
+                                )}
+                              </td>
+                              <td className="px-3 py-2.5 text-[#a8a0b8] whitespace-nowrap">
+                                {row.course} &middot; {row.section}
+                              </td>
+                              <td
+                                className="px-3 py-2.5 whitespace-nowrap"
+                                title={`${formatTimeSafe(row?.checkedInAt || row?.clientCheckedInAt, !row?.checkedInAt && !row?.clientCheckedInAt && row?.hasPendingWrites)} (${formatDateSafe(row?.checkedInAt || row?.clientCheckedInAt, !row?.checkedInAt && !row?.clientCheckedInAt && row?.hasPendingWrites)})${row?.scannedBy ? ` | by ${row.scannedBy}` : ''}`}
+                              >
+                                <div className="leading-tight admin-mono text-[#e8e4f0]">
+                                  <span>{formatTimeSafe(row?.checkedInAt || row?.clientCheckedInAt, !row?.checkedInAt && !row?.clientCheckedInAt && row?.hasPendingWrites)}</span>
+                                  {row?.hasPendingWrites && (
+                                    <span className="ml-1.5 text-[10px] px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-200 font-sans">
+                                      Syncing
+                                    </span>
+                                  )}
+                                </div>
+                                <div className="text-[11px] text-[#766e88]">
+                                  {formatDateSafe(row?.checkedInAt || row?.clientCheckedInAt, !row?.checkedInAt && !row?.clientCheckedInAt && row?.hasPendingWrites)}
+                                </div>
+                              </td>
+                              <td className="px-3 py-2.5 whitespace-nowrap">
+                                {isOut ? (
+                                  <div className="leading-tight space-y-0.5">
+                                    <div className="flex items-center gap-1.5 admin-mono text-[#6ee7b7] font-medium">
+                                      <span className="w-1.5 h-1.5 rounded-full bg-emerald-400/80 shrink-0" aria-hidden="true" />
+                                      <span>{formatTimeSafe(row?.checkedOutAt || row?.checkedOutAtIso)}</span>
+                                    </div>
+                                    <div className="text-[11px] text-emerald-300/65">
+                                      {formatDateSafe(row?.checkedOutAt || row?.checkedOutAtIso)}
+                                    </div>
+                                  </div>
+                                ) : (
+                                  <span className="text-[#766e88] admin-mono">--</span>
+                                )}
+                              </td>
+                              <td className="px-4 py-2.5 text-right whitespace-nowrap">
+                                <div className="inline-flex items-center gap-1">
+                                  {!isOut ? (
+                                    <button
+                                      type="button"
+                                      disabled={isDestructiveLocked}
+                                      onClick={() => handleQuickCheckOut(row)}
+                                      title="Stamp check-out time (stays in roster & exports)"
+                                      aria-label={`Check out ${row.name || row.studentId}`}
+                                      className="inline-flex items-center justify-center gap-1 h-7 px-2.5 rounded-md bg-white/[0.04] hover:bg-emerald-500/[0.15] border border-white/[0.09] hover:border-emerald-400/35 text-[#e8e4f0] hover:text-[#6ee7b7] text-[11px] font-medium cursor-pointer disabled:opacity-40 transition-colors"
+                                    >
+                                      <LogOut className="w-3 h-3 shrink-0" aria-hidden="true" />
+                                      <span>Check Out</span>
+                                    </button>
+                                  ) : (
+                                    <button
+                                      type="button"
+                                      disabled={isDestructiveLocked}
+                                      onClick={() => handleUndoCheckOut(row)}
+                                      title="Clear accidental check-out (preserves check-in time)"
+                                      aria-label={`Undo check out for ${row.name || row.studentId}`}
+                                      className="inline-flex items-center justify-center gap-1 h-7 px-2.5 rounded-md bg-white/[0.04] hover:bg-amber-500/[0.15] border border-white/[0.09] hover:border-amber-400/35 text-[#a8a0b8] hover:text-amber-200 text-[11px] font-medium cursor-pointer disabled:opacity-40 transition-colors"
+                                    >
+                                      <Undo2 className="w-3 h-3 shrink-0" aria-hidden="true" />
+                                      <span>Undo Out</span>
+                                    </button>
+                                  )}
+
+                                  <button
+                                    type="button"
+                                    disabled={isDestructiveLocked}
+                                    onClick={() => {
+                                      cyberAudio.playClick();
+                                      setArchiveAttendeeTarget(row);
+                                    }}
+                                    title="Step 1 of 2: Move attendee to Archive / Trash"
+                                    aria-label={`Delete ${row.name || row.studentId}`}
+                                    className="inline-flex items-center justify-center gap-1 h-7 px-2 rounded-md text-[#766e88] hover:text-rose-300 hover:bg-rose-500/[0.12] border border-transparent hover:border-rose-500/25 text-[11px] font-medium cursor-pointer disabled:opacity-40 transition-colors"
+                                  >
+                                    <Trash2 className="w-3 h-3 shrink-0" aria-hidden="true" />
+                                    <span>Delete</span>
+                                  </button>
+                                </div>
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+
+                  {/* Mobile Stacked Cards (zero horizontal overflow at 320px-440px) */}
+                  <div className="md:hidden divide-y divide-white/[0.05] max-h-[500px] overflow-y-auto">
+                    {displayedCheckIns.map((row) => {
+                      const isOut = row.status === 'checked_out';
+                      return (
+                        <div
+                          key={row.id}
+                          className={`p-3.5 text-xs space-y-2.5 min-w-0 ${
+                            isOut ? 'bg-emerald-500/[0.06] border-l-2 border-l-emerald-400/70' : ''
+                          }`}
+                        >
+                          <div className="flex items-start justify-between gap-2 min-w-0">
+                            <div className="min-w-0 space-y-0.5">
+                              <div className="text-[#f3f1f7] font-medium break-words flex flex-wrap items-center gap-1.5">
+                                <span>{row.name || 'Walk-in'}</span>
+                                {row.source === 'manual' && (
+                                  <span className="text-[10px] px-1.5 py-0.5 rounded bg-white/[0.05] border border-white/[0.08] text-[#a8a0b8] font-normal">
+                                    Manual
+                                  </span>
+                                )}
+                              </div>
+                              <div className="text-[11px] admin-mono text-[#d9b85b] font-medium break-all">
+                                {row.studentId}
+                              </div>
+                              <div className="text-[11px] text-[#766e88]">
+                                {row.course} &middot; {row.section}
+                                {row.scannedBy && row.scannedBy !== 'CODXADMIN' && (
+                                  <span> &middot; by {row.scannedBy}</span>
+                                )}
+                              </div>
+                            </div>
+                            {isOut && (
+                              <span className="shrink-0 inline-flex items-center gap-1 text-[10px] px-1.5 py-0.5 rounded-full bg-emerald-500/[0.12] border border-emerald-400/30 text-[#6ee7b7] font-medium">
+                                <span className="w-1 h-1 rounded-full bg-emerald-400" aria-hidden="true" />
+                                Out
+                              </span>
+                            )}
+                          </div>
+
+                          <div className="grid grid-cols-2 gap-2 text-[11px] bg-black/25 rounded-lg p-2 border border-white/[0.05]">
+                            <div className="min-w-0">
+                              <span className="text-[#766e88] block text-[10px] uppercase tracking-wider">In</span>
+                              <span className="admin-mono text-[#e8e4f0] block">
+                                {formatTimeSafe(row?.checkedInAt || row?.clientCheckedInAt, !row?.checkedInAt && !row?.clientCheckedInAt && row?.hasPendingWrites)}
+                              </span>
+                              <span className="text-[#766e88] block text-[10px]">
+                                {formatDateSafe(row?.checkedInAt || row?.clientCheckedInAt, !row?.checkedInAt && !row?.clientCheckedInAt && row?.hasPendingWrites)}
+                              </span>
+                            </div>
+                            <div className="min-w-0">
+                              <span className="text-[#766e88] block text-[10px] uppercase tracking-wider">Out</span>
+                              {isOut ? (
+                                <>
+                                  <span className="admin-mono text-[#6ee7b7] block">
+                                    {formatTimeSafe(row?.checkedOutAt || row?.checkedOutAtIso)}
+                                  </span>
+                                  <span className="text-emerald-300/65 block text-[10px]">
+                                    {formatDateSafe(row?.checkedOutAt || row?.checkedOutAtIso)}
+                                  </span>
+                                </>
+                              ) : (
+                                <span className="admin-mono text-[#766e88] block">--</span>
+                              )}
+                            </div>
+                          </div>
+
+                          <div className="grid grid-cols-2 gap-2">
+                            {!isOut ? (
+                              <button
+                                type="button"
+                                disabled={isDestructiveLocked}
+                                onClick={() => handleQuickCheckOut(row)}
+                                className="h-9 px-2.5 rounded-lg bg-white/[0.04] hover:bg-emerald-500/[0.15] border border-white/[0.09] text-[#e8e4f0] text-xs font-medium flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-40"
+                              >
+                                <LogOut className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                                <span>Check Out</span>
+                              </button>
+                            ) : (
+                              <button
+                                type="button"
+                                disabled={isDestructiveLocked}
+                                onClick={() => handleUndoCheckOut(row)}
+                                className="h-9 px-2.5 rounded-lg bg-white/[0.04] hover:bg-amber-500/[0.15] border border-white/[0.09] text-[#a8a0b8] text-xs font-medium flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-40"
+                              >
+                                <Undo2 className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                                <span>Undo Out</span>
+                              </button>
+                            )}
+
+                            <button
+                              type="button"
+                              disabled={isDestructiveLocked}
+                              onClick={() => {
+                                cyberAudio.playClick();
+                                setArchiveAttendeeTarget(row);
+                              }}
+                              className="h-9 px-2.5 rounded-lg bg-transparent hover:bg-rose-500/[0.12] border border-white/[0.08] text-[#a8a0b8] hover:text-rose-300 text-xs font-medium flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-40"
+                            >
+                              <Trash2 className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                              <span>Delete</span>
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </>
+              )}
+            </div>
+
+            {/* Quiet Collapsible Archive / Trash Drawer (ONLY status === 'archived' rows) */}
+            <div className="border-t border-white/[0.06] text-xs">
+              <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 bg-[#0d0816]">
+                <button
+                  type="button"
+                  aria-expanded={showTrashSection}
+                  onClick={() => {
+                    cyberAudio.playClick();
+                    setShowTrashSection((prev) => !prev);
+                  }}
+                  className="flex items-center gap-2 text-[#a8a0b8] hover:text-[#f3f1f7] font-medium cursor-pointer transition-colors"
+                >
+                  {showTrashSection ? (
+                    <ChevronUp className="w-3.5 h-3.5 text-[#a8a0b8]" aria-hidden="true" />
+                  ) : (
+                    <ChevronDown className="w-3.5 h-3.5 text-[#766e88]" aria-hidden="true" />
+                  )}
+                  <span>Archive / Trash ({archivedCheckIns.length})</span>
+                </button>
+                <span className="text-[11px] text-[#766e88]">
+                  Excluded from roster &amp; exports
+                </span>
+              </div>
+
+              {showTrashSection && (
+                <div className="border-t border-white/[0.06]">
+                  {archivedCheckIns.length === 0 ? (
+                    <div className="p-5 text-center text-xs text-[#766e88]">
+                      Archive / Trash is empty for this event.
+                    </div>
+                  ) : (
+                    <div className="overflow-x-auto max-h-[300px] overflow-y-auto divide-y divide-white/[0.05]">
+                      {archivedCheckIns.map((row) => (
+                        <div
+                          key={row.id}
+                          className="p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 hover:bg-white/[0.02] min-w-0"
+                        >
+                          <div className="min-w-0 space-y-0.5">
+                            <div className="text-[#f3f1f7] font-medium break-words">
+                              {row.name || 'Walk-in'}
+                            </div>
+                            <div className="text-[11px] text-[#766e88] break-all">
+                              <span className="admin-mono text-[#d9b85b]">{row.studentId}</span> &middot; {row.course} {row.section}
+                            </div>
+                            <div className="text-[11px] text-[#766e88] flex flex-wrap gap-x-3 gap-y-0.5 admin-mono">
+                              <span>In {formatTimeSafe(row?.checkedInAt || row?.clientCheckedInAt)}</span>
+                              {(row?.checkedOutAt || row?.checkedOutAtIso) && (
+                                <span className="text-[#6ee7b7]">
+                                  Out {formatTimeSafe(row?.checkedOutAt || row?.checkedOutAtIso)}
+                                </span>
+                              )}
+                              <span className="text-rose-300/80">
+                                Trashed {formatTimeSafe(row?.archivedAt || row?.archivedAtIso)}
+                              </span>
+                            </div>
+                          </div>
+
+                          <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                            <button
+                              type="button"
+                              disabled={isDestructiveLocked}
+                              onClick={() => handleRestoreArchivedAttendee(row)}
+                              className="h-7 px-2.5 rounded-md bg-white/[0.04] hover:bg-emerald-500/[0.15] border border-white/[0.09] hover:border-emerald-400/35 text-[#e8e4f0] hover:text-[#6ee7b7] font-medium text-[11px] inline-flex items-center gap-1 cursor-pointer disabled:opacity-40 transition-colors"
+                            >
+                              <RotateCcw className="w-3 h-3" aria-hidden="true" />
+                              <span>Restore</span>
+                            </button>
+                            <button
+                              type="button"
+                              disabled={isDestructiveLocked}
+                              onClick={() => {
+                                cyberAudio.playClick();
+                                setDeleteAttendeeInput('');
+                                setDeleteAttendeeTarget(row);
+                              }}
+                              className="h-7 px-2.5 rounded-md text-[#766e88] hover:text-rose-300 hover:bg-rose-500/[0.12] border border-transparent hover:border-rose-500/25 font-medium text-[11px] inline-flex items-center gap-1 cursor-pointer disabled:opacity-40 transition-colors"
+                            >
+                              <Trash2 className="w-3 h-3" aria-hidden="true" />
+                              <span>Delete permanently</span>
+                            </button>
+                          </div>
+                        </div>
                       ))}
-                    </tbody>
-                  </table>
+                    </div>
+                  )}
                 </div>
               )}
             </div>
@@ -2081,30 +2770,30 @@ export default function EventCheckInTab({ session, onShowToast, onForceReauth })
         onClose={() => setEventModalState({ open: false, mode: 'create', originalId: '' })}
         ariaLabelledBy="event-modal-heading"
       >
-        <div className="glass-panel max-w-lg w-full p-6 rounded-3xl border border-[#FFD700]/35 bg-[#0c0618]/98 shadow-2xl space-y-4">
-          <div className="flex items-center justify-between pb-3 border-b border-white/10">
-            <h3 id="event-modal-heading" className="font-['Space_Grotesk'] font-bold text-lg text-white">
-              {eventModalState.mode === 'create' ? 'CREATE NEW EVENT' : 'EDIT EVENT DETAILS'}
+        <div className="admin-modal admin-modal-card max-w-lg w-full p-5 sm:p-6 space-y-4">
+          <div className="flex items-center justify-between pb-3 border-b border-white/[0.07]">
+            <h3 id="event-modal-heading" className="font-['Space_Grotesk'] font-semibold text-base text-[#f3f1f7]">
+              {eventModalState.mode === 'create' ? 'New event' : 'Edit event'}
             </h3>
             <button
               type="button"
               onClick={() => setEventModalState({ open: false, mode: 'create', originalId: '' })}
               aria-label="Close event dialog"
-              className="w-9 h-9 rounded-full bg-white/[0.05] border border-white/10 text-slate-400 hover:text-white flex items-center justify-center cursor-pointer"
+              className="w-7 h-7 rounded-md hover:bg-white/[0.07] text-[#a8a0b8] hover:text-[#f3f1f7] flex items-center justify-center cursor-pointer"
             >
               <X className="w-4 h-4" aria-hidden="true" />
             </button>
           </div>
 
           {eventModalError && (
-            <div role="alert" className="p-3 rounded-xl bg-rose-500/15 border border-rose-500/35 text-rose-200 text-xs font-mono">
+            <div role="alert" className="p-3 rounded-lg bg-rose-500/[0.08] border border-rose-500/25 text-rose-200 text-xs">
               {eventModalError}
             </div>
           )}
 
-          <form onSubmit={handleSaveEventModal} className="space-y-3.5 text-xs font-mono">
+          <form onSubmit={handleSaveEventModal} className="space-y-3.5 text-xs">
             <div>
-              <label htmlFor="modal-ev-title" className="text-slate-300 block mb-1">EVENT TITLE *</label>
+              <label htmlFor="modal-ev-title" className="text-[#a8a0b8] font-medium block mb-1.5">Event title <span className="text-rose-400">*</span></label>
               <input
                 id="modal-ev-title"
                 type="text"
@@ -2123,15 +2812,15 @@ export default function EventCheckInTab({ session, onShowToast, onForceReauth })
                   }));
                 }}
                 placeholder="e.g. CODX General Assembly 2026"
-                className="glass-input w-full px-3.5 py-2.5 rounded-xl min-h-[42px]"
+                className="glass-input w-full px-3 h-10"
               />
             </div>
 
             <div>
-              <div className="flex items-center justify-between mb-1">
-                <label htmlFor="modal-ev-id" className="text-slate-300">EVENT ID (DOC SLUG) *</label>
+              <div className="flex items-center justify-between mb-1.5">
+                <label htmlFor="modal-ev-id" className="text-[#a8a0b8] font-medium">Event ID slug <span className="text-rose-400">*</span></label>
                 {eventModalState.mode === 'edit' && (
-                  <span className="text-[10px] text-purple-300 font-semibold">LOCKED</span>
+                  <span className="text-[11px] text-[#766e88]">Locked</span>
                 )}
               </div>
               <input
@@ -2145,10 +2834,10 @@ export default function EventCheckInTab({ session, onShowToast, onForceReauth })
                   setEventModalForm((prev) => ({ ...prev, id: e.target.value }));
                 }}
                 placeholder="codx-general-assembly-2026"
-                className="glass-input w-full px-3.5 py-2.5 rounded-xl min-h-[42px] disabled:opacity-60"
+                className="glass-input admin-mono w-full px-3 h-10 disabled:opacity-60"
               />
               {eventModalState.mode === 'edit' && (
-                <p className="text-[10px] text-slate-400 mt-1">
+                <p className="text-[11px] text-[#766e88] mt-1">
                   Event ID slug is locked after creation so recorded check-ins are never orphaned.
                 </p>
               )}
@@ -2156,20 +2845,20 @@ export default function EventCheckInTab({ session, onShowToast, onForceReauth })
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
-                <label htmlFor="modal-ev-date" className="text-slate-300 block mb-1">DATE / SCHEDULE</label>
+                <label htmlFor="modal-ev-date" className="text-[#a8a0b8] font-medium block mb-1.5">Date / schedule</label>
                 <input
                   id="modal-ev-date"
                   type="text"
                   maxLength={80}
                   value={eventModalForm.dateLabel}
                   onChange={(e) => setEventModalForm((prev) => ({ ...prev, dateLabel: e.target.value }))}
-                  placeholder="DEC 20, 2026 • 1PM"
-                  className="glass-input w-full px-3.5 py-2.5 rounded-xl min-h-[42px]"
+                  placeholder="Dec 20, 2026 · 1pm"
+                  className="glass-input w-full px-3 h-10"
                 />
               </div>
 
               <div>
-                <label htmlFor="modal-ev-venue" className="text-slate-300 block mb-1">VENUE:</label>
+                <label htmlFor="modal-ev-venue" className="text-[#a8a0b8] font-medium block mb-1.5">Venue</label>
                 <input
                   id="modal-ev-venue"
                   type="text"
@@ -2177,25 +2866,25 @@ export default function EventCheckInTab({ session, onShowToast, onForceReauth })
                   value={eventModalForm.venue}
                   onChange={(e) => setEventModalForm((prev) => ({ ...prev, venue: e.target.value }))}
                   placeholder="FEU Diliman"
-                  className="glass-input w-full px-3.5 py-2.5 rounded-xl min-h-[42px]"
+                  className="glass-input w-full px-3 h-10"
                 />
               </div>
             </div>
 
-            <div className="flex justify-end gap-2 pt-3 border-t border-white/10">
+            <div className="flex justify-end gap-2 pt-3 border-t border-white/[0.07]">
               <button
                 type="button"
                 onClick={() => setEventModalState({ open: false, mode: 'create', originalId: '' })}
-                className="min-h-[42px] px-4 rounded-xl bg-white/[0.05] border border-white/15 text-slate-300 hover:text-white cursor-pointer"
+                className="h-9 px-3.5 rounded-lg bg-white/[0.03] hover:bg-white/[0.07] border border-white/[0.1] text-[#e8e4f0] font-medium cursor-pointer"
               >
                 Cancel
               </button>
               <button
                 type="submit"
                 disabled={isMutatingEvent}
-                className="min-h-[42px] px-5 rounded-xl btn-primary-purple font-bold text-white cursor-pointer disabled:opacity-50"
+                className="h-9 px-4 rounded-lg btn-primary-purple font-medium cursor-pointer disabled:opacity-50"
               >
-                {isMutatingEvent ? 'SAVING...' : eventModalState.mode === 'create' ? 'CREATE EVENT' : 'SAVE CHANGES'}
+                {isMutatingEvent ? 'Saving...' : eventModalState.mode === 'create' ? 'Create event' : 'Save changes'}
               </button>
             </div>
           </form>
@@ -2209,17 +2898,17 @@ export default function EventCheckInTab({ session, onShowToast, onForceReauth })
         ariaLabelledBy="archive-event-heading"
       >
         {archiveConfirmEvent?.event && (
-          <div className="glass-panel max-w-md w-full p-6 rounded-3xl border border-amber-400/45 bg-[#0c0618]/98 shadow-2xl space-y-4 font-mono">
+          <div className="admin-modal admin-modal-card max-w-md w-full p-5 sm:p-6 space-y-4">
             <div className="flex items-start justify-between gap-3">
-              <div className="flex items-center gap-2.5">
-                <div className="w-10 h-10 rounded-xl bg-amber-500/20 border border-amber-400/40 flex items-center justify-center text-[#FFD700] shrink-0">
-                  <Archive className="w-5 h-5" aria-hidden="true" />
+              <div className="flex items-center gap-2.5 min-w-0">
+                <div className="w-8 h-8 rounded-lg bg-amber-500/[0.12] border border-amber-400/25 flex items-center justify-center text-[#d9b85b] shrink-0">
+                  <Archive className="w-4 h-4" aria-hidden="true" />
                 </div>
-                <div>
-                  <h3 id="archive-event-heading" className="font-['Space_Grotesk'] font-bold text-base text-white">
-                    {archiveConfirmEvent.viaDelete ? 'Step 1 of 2: Move to Archived?' : 'Archive This Event?'}
+                <div className="min-w-0">
+                  <h3 id="archive-event-heading" className="font-['Space_Grotesk'] font-semibold text-sm text-[#f3f1f7]">
+                    {archiveConfirmEvent.viaDelete ? 'Step 1 of 2: Move to archived?' : 'Archive this event?'}
                   </h3>
-                  <div className="text-[11px] text-amber-300">{archiveConfirmEvent.event.id}</div>
+                  <div className="text-[11px] admin-mono text-[#766e88] truncate">{archiveConfirmEvent.event.id}</div>
                 </div>
               </div>
               <button
@@ -2227,32 +2916,32 @@ export default function EventCheckInTab({ session, onShowToast, onForceReauth })
                 disabled={isMutatingEvent}
                 onClick={() => setArchiveConfirmEvent(null)}
                 aria-label="Cancel archive"
-                className="w-9 h-9 rounded-full bg-white/[0.05] border border-white/10 text-slate-400 hover:text-white flex items-center justify-center cursor-pointer"
+                className="w-7 h-7 rounded-md hover:bg-white/[0.07] text-[#a8a0b8] hover:text-[#f3f1f7] flex items-center justify-center cursor-pointer"
               >
                 <X className="w-4 h-4" aria-hidden="true" />
               </button>
             </div>
 
-            <div className="p-3.5 rounded-xl bg-black/50 border border-white/10 text-xs text-slate-200 space-y-2">
+            <div className="p-3.5 rounded-lg bg-black/35 border border-white/[0.07] text-xs text-[#a8a0b8] space-y-2 leading-relaxed">
               <div>
-                Event: <strong className="text-[#FFD700]">{archiveConfirmEvent.event.title}</strong>
+                Event: <strong className="text-[#f3f1f7]">{archiveConfirmEvent.event.title}</strong>
               </div>
-              <p className="text-[11px] text-slate-300 leading-relaxed">
+              <p>
                 This moves the event to Archived on the server (it will NOT be permanently deleted). If it is live on the public banner, the banner turns off. All attendance check-ins remain untouched.
               </p>
               {archiveConfirmEvent.viaDelete && (
-                <p className="text-[11px] text-amber-200 leading-relaxed">
-                  To permanently delete an event listing later, open the <strong>Archived</strong> tab and click <strong>Delete Permanently</strong>.
+                <p className="text-amber-200/85">
+                  To permanently delete an event listing later, open the <strong>Archived</strong> tab and click <strong>Delete permanently</strong>.
                 </p>
               )}
             </div>
 
-            <div className="flex justify-end gap-2 pt-2">
+            <div className="flex justify-end gap-2 pt-1">
               <button
                 type="button"
                 disabled={isMutatingEvent}
                 onClick={() => setArchiveConfirmEvent(null)}
-                className="min-h-[40px] px-4 rounded-xl bg-white/[0.05] border border-white/15 text-slate-300 hover:text-white text-xs cursor-pointer"
+                className="h-9 px-3.5 rounded-lg bg-white/[0.03] hover:bg-white/[0.07] border border-white/[0.1] text-[#e8e4f0] font-medium text-xs cursor-pointer"
               >
                 Cancel
               </button>
@@ -2260,9 +2949,9 @@ export default function EventCheckInTab({ session, onShowToast, onForceReauth })
                 type="button"
                 disabled={isDestructiveLocked}
                 onClick={handleConfirmArchiveEvent}
-                className="min-h-[40px] px-4 rounded-xl bg-amber-500 hover:bg-amber-400 text-[#0a0414] font-bold text-xs cursor-pointer disabled:opacity-50"
+                className="h-9 px-3.5 rounded-lg bg-[#d9b85b] hover:bg-[#e5c870] text-[#090510] font-semibold text-xs cursor-pointer disabled:opacity-50"
               >
-                {isMutatingEvent ? 'ARCHIVING...' : 'MOVE TO ARCHIVED'}
+                {isMutatingEvent ? 'Archiving...' : 'Move to archived'}
               </button>
             </div>
           </div>
@@ -2281,17 +2970,17 @@ export default function EventCheckInTab({ session, onShowToast, onForceReauth })
         ariaLabelledBy="delete-event-heading"
       >
         {deleteTargetEvent && (
-          <div className="glass-panel max-w-md w-full p-6 rounded-3xl border border-rose-500/45 bg-[#0c0618]/98 shadow-2xl space-y-4 font-mono">
+          <div className="admin-modal admin-modal-card max-w-md w-full p-5 sm:p-6 space-y-4">
             <div className="flex items-start justify-between gap-3">
               <div className="flex items-center gap-2.5">
-                <div className="w-10 h-10 rounded-xl bg-rose-500/20 border border-rose-400/40 flex items-center justify-center text-rose-300 shrink-0">
-                  <Trash2 className="w-5 h-5" aria-hidden="true" />
+                <div className="w-8 h-8 rounded-lg bg-rose-500/[0.12] border border-rose-500/25 flex items-center justify-center text-rose-300 shrink-0">
+                  <Trash2 className="w-4 h-4" aria-hidden="true" />
                 </div>
                 <div>
-                  <h3 id="delete-event-heading" className="font-['Space_Grotesk'] font-bold text-base text-white">
-                    Step 2 of 2: Delete Permanently?
+                  <h3 id="delete-event-heading" className="font-['Space_Grotesk'] font-semibold text-sm text-[#f3f1f7]">
+                    Step 2 of 2: Delete permanently?
                   </h3>
-                  <div className="text-[11px] text-rose-300">Archived Event Removal</div>
+                  <div className="text-[11px] text-rose-300/80">Archived event removal</div>
                 </div>
               </div>
               <button
@@ -2302,18 +2991,18 @@ export default function EventCheckInTab({ session, onShowToast, onForceReauth })
                   setDeleteConfirmInput('');
                 }}
                 aria-label="Cancel delete"
-                className="w-9 h-9 rounded-full bg-white/[0.05] border border-white/10 text-slate-400 hover:text-white flex items-center justify-center cursor-pointer"
+                className="w-7 h-7 rounded-md hover:bg-white/[0.07] text-[#a8a0b8] hover:text-[#f3f1f7] flex items-center justify-center cursor-pointer"
               >
                 <X className="w-4 h-4" aria-hidden="true" />
               </button>
             </div>
 
-            <div className="p-3.5 rounded-xl bg-black/50 border border-white/10 text-xs text-slate-200 space-y-2.5">
+            <div className="p-3.5 rounded-lg bg-black/35 border border-white/[0.07] text-xs text-[#a8a0b8] space-y-2.5 leading-relaxed">
               <div>
-                Event: <strong className="text-[#FFD700]">{deleteTargetEvent.title}</strong>
+                Event: <strong className="text-[#f3f1f7]">{deleteTargetEvent.title}</strong>
               </div>
-              <div className="flex items-center justify-between gap-2 p-2 rounded-lg bg-white/[0.04] border border-white/10">
-                <code className="text-rose-200 break-all">{deleteTargetEvent.id}</code>
+              <div className="flex items-center justify-between gap-2 p-2 rounded-md bg-white/[0.03] border border-white/[0.08]">
+                <code className="admin-mono text-rose-200 break-all">{deleteTargetEvent.id}</code>
                 <button
                   type="button"
                   onClick={() => {
@@ -2322,26 +3011,26 @@ export default function EventCheckInTab({ session, onShowToast, onForceReauth })
                       () => {}
                     );
                   }}
-                  className="px-2 py-1 rounded bg-white/10 hover:bg-white/20 text-[10px] text-white shrink-0 cursor-pointer"
+                  className="px-2 py-1 rounded bg-white/[0.07] hover:bg-white/[0.12] text-[11px] text-[#f3f1f7] shrink-0 cursor-pointer"
                 >
                   Copy ID
                 </button>
               </div>
-              <div className="text-[11px] text-slate-300">
+              <div>
                 Loaded attendance:{' '}
-                <strong className="text-[#FFD700]">
+                <strong className="text-[#f3f1f7]">
                   {selectedEventId === deleteTargetEvent.id
                     ? `${checkIns.length} loaded check-in(s)`
                     : 'Not currently selected (0 extra reads)'}
                 </strong>
               </div>
-              <p className="text-[11px] text-slate-300 leading-relaxed">
-                Deleting removes this event listing from <code className="text-[#FFD700]">/admin</code> only. All recorded <code className="text-[#FFD700]">events/{deleteTargetEvent.id}/checkins</code> attendance rows remain locked by Firestore rules (<code>allow delete: if false</code>) unless purged manually in the Firebase Console.
+              <p>
+                Deleting removes this event listing from <code className="admin-mono text-[#d9b85b]">/admin</code> only. Active and checked-out <code className="admin-mono text-[#d9b85b]">events/{deleteTargetEvent.id}/checkins</code> rows stay locked by Firestore rules (only rows moved to Archive / Trash can be deleted permanently) unless purged manually in the Firebase Console.
               </p>
             </div>
 
             <div className="space-y-1.5 text-xs">
-              <label htmlFor="confirm-delete-event-id" className="text-slate-300 block">
+              <label htmlFor="confirm-delete-event-id" className="text-[#a8a0b8] block">
                 Type exact Event ID to confirm:
               </label>
               <input
@@ -2354,11 +3043,11 @@ export default function EventCheckInTab({ session, onShowToast, onForceReauth })
                   if (e.key === 'Enter') e.preventDefault();
                 }}
                 placeholder={deleteTargetEvent.id}
-                className="glass-input w-full px-3 py-2.5 rounded-xl min-h-[42px]"
+                className="glass-input admin-mono w-full px-3 h-10"
               />
             </div>
 
-            <div className="flex justify-end gap-2 pt-2">
+            <div className="flex justify-end gap-2 pt-1">
               <button
                 type="button"
                 disabled={isMutatingEvent}
@@ -2366,7 +3055,7 @@ export default function EventCheckInTab({ session, onShowToast, onForceReauth })
                   setDeleteTargetEvent(null);
                   setDeleteConfirmInput('');
                 }}
-                className="min-h-[40px] px-4 rounded-xl bg-white/[0.05] border border-white/15 text-slate-300 hover:text-white text-xs cursor-pointer"
+                className="h-9 px-3.5 rounded-lg bg-white/[0.03] hover:bg-white/[0.07] border border-white/[0.1] text-[#e8e4f0] font-medium text-xs cursor-pointer"
               >
                 Cancel
               </button>
@@ -2374,9 +3063,197 @@ export default function EventCheckInTab({ session, onShowToast, onForceReauth })
                 type="button"
                 disabled={isDestructiveLocked || deleteConfirmInput.trim() !== deleteTargetEvent.id}
                 onClick={handleConfirmDeleteEvent}
-                className="min-h-[40px] px-4 rounded-xl bg-rose-600 hover:bg-rose-500 text-white font-bold text-xs cursor-pointer disabled:opacity-40"
+                className="h-9 px-3.5 rounded-lg bg-rose-600/90 hover:bg-rose-500 text-white font-medium text-xs cursor-pointer disabled:opacity-40"
               >
-                {isMutatingEvent ? 'DELETING...' : 'DELETE PERMANENTLY'}
+                {isMutatingEvent ? 'Deleting...' : 'Delete permanently'}
+              </button>
+            </div>
+          </div>
+        )}
+      </ModalPortal>
+
+      {/* MODAL 4A: STEP 1 MOVE ATTENDEE TO ARCHIVE / TRASH */}
+      <ModalPortal
+        isOpen={Boolean(archiveAttendeeTarget)}
+        onClose={() => { if (!isMutatingCheckIn) setArchiveAttendeeTarget(null); }}
+        ariaLabelledBy="archive-attendee-heading"
+      >
+        {archiveAttendeeTarget && (
+          <div className="admin-modal admin-modal-card max-w-md w-full p-5 sm:p-6 space-y-4">
+            <div className="flex items-start justify-between gap-3">
+              <div className="flex items-center gap-2.5">
+                <div className="w-8 h-8 rounded-lg bg-amber-500/[0.12] border border-amber-400/25 flex items-center justify-center text-[#d9b85b] shrink-0">
+                  <Archive className="w-4 h-4" aria-hidden="true" />
+                </div>
+                <div>
+                  <h3 id="archive-attendee-heading" className="font-['Space_Grotesk'] font-semibold text-sm text-[#f3f1f7]">
+                    Move to Archive / Trash? -- Step 1 of 2
+                  </h3>
+                  <div className="text-[11px] text-[#766e88]">Not permanently deleted yet</div>
+                </div>
+              </div>
+              <button
+                type="button"
+                disabled={isMutatingCheckIn}
+                onClick={() => setArchiveAttendeeTarget(null)}
+                aria-label="Cancel move to trash"
+                className="w-7 h-7 rounded-md hover:bg-white/[0.07] text-[#a8a0b8] hover:text-[#f3f1f7] flex items-center justify-center cursor-pointer"
+              >
+                <X className="w-4 h-4" aria-hidden="true" />
+              </button>
+            </div>
+
+            <div className="p-3.5 rounded-lg bg-black/35 border border-white/[0.07] text-xs text-[#a8a0b8] space-y-2 leading-relaxed">
+              <div className="font-['Space_Grotesk'] font-semibold text-sm text-[#f3f1f7]">
+                {archiveAttendeeTarget.name || 'Walk-in'}
+              </div>
+              <div className="text-[11px]">
+                <span className="admin-mono text-[#d9b85b]">{archiveAttendeeTarget.studentId}</span> &middot; {archiveAttendeeTarget.course} {archiveAttendeeTarget.section}
+              </div>
+              <div className="text-[11px] text-[#766e88] space-y-0.5">
+                <div>
+                  Checked in: <span className="admin-mono text-[#e8e4f0]">{formatTimeSafe(archiveAttendeeTarget.checkedInAt || archiveAttendeeTarget.clientCheckedInAt)}</span> ({formatDateSafe(archiveAttendeeTarget.checkedInAt || archiveAttendeeTarget.clientCheckedInAt)})
+                </div>
+                {(archiveAttendeeTarget.checkedOutAt || archiveAttendeeTarget.checkedOutAtIso) && (
+                  <div className="text-[#6ee7b7]">
+                    Checked out: <span className="admin-mono">{formatTimeSafe(archiveAttendeeTarget.checkedOutAt || archiveAttendeeTarget.checkedOutAtIso)}</span> ({formatDateSafe(archiveAttendeeTarget.checkedOutAt || archiveAttendeeTarget.checkedOutAtIso)})
+                  </div>
+                )}
+              </div>
+              <p className="pt-2 border-t border-white/[0.06]">
+                This removes the attendee from the main roster and exports and moves them to Archive / Trash (NOT permanently deleted yet). You can restore them anytime or permanently delete them from Archive / Trash.
+              </p>
+            </div>
+
+            <div className="flex justify-end gap-2 pt-1">
+              <button
+                type="button"
+                disabled={isMutatingCheckIn}
+                onClick={() => setArchiveAttendeeTarget(null)}
+                className="h-9 px-3.5 rounded-lg bg-white/[0.03] hover:bg-white/[0.07] border border-white/[0.1] text-[#e8e4f0] font-medium text-xs cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={isDestructiveLocked}
+                onClick={handleConfirmArchiveAttendee}
+                className="h-9 px-3.5 rounded-lg bg-[#d9b85b] hover:bg-[#e5c870] text-[#090510] font-semibold text-xs cursor-pointer disabled:opacity-50"
+              >
+                {isMutatingCheckIn ? 'Moving...' : 'Move to Trash'}
+              </button>
+            </div>
+          </div>
+        )}
+      </ModalPortal>
+
+      {/* MODAL 4B: STEP 2 PERMANENT DELETE CHECKED-OUT ATTENDEE */}
+      <ModalPortal
+        isOpen={Boolean(deleteAttendeeTarget)}
+        onClose={() => {
+          if (!isMutatingCheckIn) {
+            setDeleteAttendeeTarget(null);
+            setDeleteAttendeeInput('');
+          }
+        }}
+        ariaLabelledBy="delete-attendee-heading"
+      >
+        {deleteAttendeeTarget && (
+          <div className="admin-modal admin-modal-card max-w-md w-full p-5 sm:p-6 space-y-4">
+            <div className="flex items-start justify-between gap-3">
+              <div className="flex items-center gap-2.5">
+                <div className="w-8 h-8 rounded-lg bg-rose-500/[0.12] border border-rose-500/25 flex items-center justify-center text-rose-300 shrink-0">
+                  <Trash2 className="w-4 h-4" aria-hidden="true" />
+                </div>
+                <div>
+                  <h3 id="delete-attendee-heading" className="font-['Space_Grotesk'] font-semibold text-sm text-[#f3f1f7]">
+                    Delete attendee permanently?
+                  </h3>
+                  <div className="text-[11px] text-rose-300/80">Step 2 of 2 (cannot be undone)</div>
+                </div>
+              </div>
+              <button
+                type="button"
+                disabled={isMutatingCheckIn}
+                onClick={() => {
+                  setDeleteAttendeeTarget(null);
+                  setDeleteAttendeeInput('');
+                }}
+                aria-label="Cancel permanent delete"
+                className="w-7 h-7 rounded-md hover:bg-white/[0.07] text-[#a8a0b8] hover:text-[#f3f1f7] flex items-center justify-center cursor-pointer"
+              >
+                <X className="w-4 h-4" aria-hidden="true" />
+              </button>
+            </div>
+
+            <div className="p-3.5 rounded-lg bg-black/35 border border-white/[0.07] text-xs text-[#a8a0b8] space-y-2.5 leading-relaxed">
+              <div>
+                Attendee: <strong className="text-[#f3f1f7]">{deleteAttendeeTarget.name || 'Walk-in'}</strong>
+              </div>
+              <div className="text-[11px]">
+                Event ID: <code className="admin-mono text-[#d9b85b]">{selectedEventId}</code>
+              </div>
+              <div className="flex items-center justify-between gap-2 p-2 rounded-md bg-white/[0.03] border border-white/[0.08]">
+                <code className="admin-mono text-rose-200 break-all">{normalizeStudentId(deleteAttendeeTarget.studentId || deleteAttendeeTarget.id)}</code>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const idStr = normalizeStudentId(deleteAttendeeTarget.studentId || deleteAttendeeTarget.id);
+                    navigator.clipboard?.writeText(idStr).then(
+                      () => { if (onShowToast) onShowToast(`Copied Student ID: ${idStr}`); },
+                      () => {}
+                    );
+                  }}
+                  className="px-2 py-1 rounded bg-white/[0.07] hover:bg-white/[0.12] text-[11px] text-[#f3f1f7] shrink-0 cursor-pointer"
+                >
+                  Copy ID
+                </button>
+              </div>
+              <p>
+                This permanently deletes the archived record from Firestore and removes its local WAL backup entry so Sync Now will not restore it.
+              </p>
+            </div>
+
+            <div className="space-y-1.5 text-xs">
+              <label htmlFor="confirm-delete-student-id" className="text-[#a8a0b8] block">
+                Type exact Student ID to confirm:
+              </label>
+              <input
+                id="confirm-delete-student-id"
+                type="text"
+                autoComplete="off"
+                value={deleteAttendeeInput}
+                onChange={(e) => setDeleteAttendeeInput(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') e.preventDefault();
+                }}
+                placeholder={normalizeStudentId(deleteAttendeeTarget.studentId || deleteAttendeeTarget.id)}
+                className="glass-input admin-mono w-full px-3 h-10"
+              />
+            </div>
+
+            <div className="flex justify-end gap-2 pt-1">
+              <button
+                type="button"
+                disabled={isMutatingCheckIn}
+                onClick={() => {
+                  setDeleteAttendeeTarget(null);
+                  setDeleteAttendeeInput('');
+                }}
+                className="h-9 px-3.5 rounded-lg bg-white/[0.03] hover:bg-white/[0.07] border border-white/[0.1] text-[#e8e4f0] font-medium text-xs cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={
+                  isDestructiveLocked ||
+                  normalizeStudentId(deleteAttendeeInput) !== normalizeStudentId(deleteAttendeeTarget.studentId || deleteAttendeeTarget.id)
+                }
+                onClick={handleConfirmDeleteAttendee}
+                className="h-9 px-3.5 rounded-lg bg-rose-600/90 hover:bg-rose-500 text-white font-medium text-xs cursor-pointer disabled:opacity-40"
+              >
+                {isMutatingCheckIn ? 'Deleting...' : 'Delete permanently'}
               </button>
             </div>
           </div>
@@ -2389,28 +3266,28 @@ export default function EventCheckInTab({ session, onShowToast, onForceReauth })
         onClose={() => setIsOptionsModalOpen(false)}
         ariaLabelledBy="options-modal-heading"
       >
-        <div className="glass-panel max-w-xl w-full p-6 rounded-3xl border border-[#FFD700]/35 bg-[#0c0618]/98 shadow-2xl space-y-4 font-mono">
-          <div className="flex items-center justify-between pb-3 border-b border-white/10">
+        <div className="admin-modal admin-modal-card max-w-xl w-full p-5 sm:p-6 space-y-4">
+          <div className="flex items-center justify-between pb-3 border-b border-white/[0.07]">
             <div>
-              <h3 id="options-modal-heading" className="font-['Space_Grotesk'] font-bold text-lg text-white">
-                EDIT COURSES &amp; BLOCKS
+              <h3 id="options-modal-heading" className="font-['Space_Grotesk'] font-semibold text-base text-[#f3f1f7]">
+                Courses &amp; blocks
               </h3>
-              <p className="text-[11px] text-slate-400">
-                Saved once in <code className="text-[#FFD700]">site_config/checkin_options</code> for quick manual check-in.
+              <p className="text-xs text-[#766e88]">
+                Saved once in <code className="admin-mono text-[#a8a0b8]">site_config/checkin_options</code> for quick manual check-in.
               </p>
             </div>
             <button
               type="button"
               onClick={() => setIsOptionsModalOpen(false)}
               aria-label="Close courses and blocks editor"
-              className="w-9 h-9 rounded-full bg-white/[0.05] border border-white/10 text-slate-400 hover:text-white flex items-center justify-center cursor-pointer"
+              className="w-7 h-7 rounded-md hover:bg-white/[0.07] text-[#a8a0b8] hover:text-[#f3f1f7] flex items-center justify-center cursor-pointer"
             >
               <X className="w-4 h-4" aria-hidden="true" />
             </button>
           </div>
 
           {optionsError && (
-            <div role="alert" className="p-2.5 rounded-xl bg-rose-500/15 border border-rose-500/35 text-rose-200 text-xs">
+            <div role="alert" className="p-2.5 rounded-lg bg-rose-500/[0.08] border border-rose-500/25 text-rose-200 text-xs">
               {optionsError}
             </div>
           )}
@@ -2418,7 +3295,9 @@ export default function EventCheckInTab({ session, onShowToast, onForceReauth })
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-xs">
             {/* Courses */}
             <div className="space-y-2.5">
-              <div className="font-bold text-[#FFD700]">COURSES ({draftCourses.length})</div>
+              <div className="text-[11px] uppercase tracking-wider font-medium text-[#766e88]">
+                Courses ({draftCourses.length})
+              </div>
               <div className="flex gap-1.5">
                 <input
                   type="text"
@@ -2432,28 +3311,28 @@ export default function EventCheckInTab({ session, onShowToast, onForceReauth })
                     }
                   }}
                   placeholder="Add course (e.g. BSCS-SE)"
-                  className="glass-input flex-1 min-w-0 px-3 py-2 rounded-xl text-[11px]"
+                  className="glass-input flex-1 min-w-0 px-3 h-9"
                 />
                 <button
                   type="button"
                   onClick={() => handleAddDraftOption('course')}
-                  className="px-3 rounded-xl btn-glass-gold font-bold cursor-pointer"
+                  className="h-9 px-3 rounded-lg btn-glass-gold font-medium cursor-pointer"
                 >
                   Add
                 </button>
               </div>
-              <div className="flex flex-wrap gap-1.5 max-h-48 overflow-y-auto p-2 rounded-xl bg-black/40 border border-white/10">
+              <div className="flex flex-wrap gap-1.5 max-h-48 overflow-y-auto p-2.5 rounded-lg bg-black/30 border border-white/[0.07]">
                 {draftCourses.map((c) => (
                   <span
                     key={c}
-                    className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[#6D28D9]/25 border border-purple-400/35 text-white text-[11px]"
+                    className="inline-flex items-center gap-1.5 px-2 py-1 rounded-md bg-white/[0.05] border border-white/[0.09] text-[#e8e4f0] text-[11px]"
                   >
                     <span>{c}</span>
                     <button
                       type="button"
                       onClick={() => setDraftCourses((prev) => prev.filter((x) => x !== c))}
                       aria-label={`Remove course ${c}`}
-                      className="text-slate-300 hover:text-rose-300 cursor-pointer"
+                      className="text-[#766e88] hover:text-rose-300 cursor-pointer"
                     >
                       <X className="w-3 h-3" aria-hidden="true" />
                     </button>
@@ -2464,7 +3343,9 @@ export default function EventCheckInTab({ session, onShowToast, onForceReauth })
 
             {/* Blocks */}
             <div className="space-y-2.5">
-              <div className="font-bold text-[#FFD700]">BLOCKS / SECTIONS ({draftBlocks.length})</div>
+              <div className="text-[11px] uppercase tracking-wider font-medium text-[#766e88]">
+                Blocks / sections ({draftBlocks.length})
+              </div>
               <div className="flex gap-1.5">
                 <input
                   type="text"
@@ -2478,28 +3359,28 @@ export default function EventCheckInTab({ session, onShowToast, onForceReauth })
                     }
                   }}
                   placeholder="Add block (e.g. CS21)"
-                  className="glass-input flex-1 min-w-0 px-3 py-2 rounded-xl text-[11px]"
+                  className="glass-input flex-1 min-w-0 px-3 h-9"
                 />
                 <button
                   type="button"
                   onClick={() => handleAddDraftOption('block')}
-                  className="px-3 rounded-xl btn-glass-gold font-bold cursor-pointer"
+                  className="h-9 px-3 rounded-lg btn-glass-gold font-medium cursor-pointer"
                 >
                   Add
                 </button>
               </div>
-              <div className="flex flex-wrap gap-1.5 max-h-48 overflow-y-auto p-2 rounded-xl bg-black/40 border border-white/10">
+              <div className="flex flex-wrap gap-1.5 max-h-48 overflow-y-auto p-2.5 rounded-lg bg-black/30 border border-white/[0.07]">
                 {draftBlocks.map((b) => (
                   <span
                     key={b}
-                    className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[#6D28D9]/25 border border-purple-400/35 text-white text-[11px]"
+                    className="inline-flex items-center gap-1.5 px-2 py-1 rounded-md bg-white/[0.05] border border-white/[0.09] text-[#e8e4f0] text-[11px]"
                   >
                     <span>{b}</span>
                     <button
                       type="button"
                       onClick={() => setDraftBlocks((prev) => prev.filter((x) => x !== b))}
                       aria-label={`Remove block ${b}`}
-                      className="text-slate-300 hover:text-rose-300 cursor-pointer"
+                      className="text-[#766e88] hover:text-rose-300 cursor-pointer"
                     >
                       <X className="w-3 h-3" aria-hidden="true" />
                     </button>
@@ -2509,11 +3390,11 @@ export default function EventCheckInTab({ session, onShowToast, onForceReauth })
             </div>
           </div>
 
-          <div className="flex justify-end gap-2 pt-3 border-t border-white/10 text-xs">
+          <div className="flex justify-end gap-2 pt-3 border-t border-white/[0.07] text-xs">
             <button
               type="button"
               onClick={() => setIsOptionsModalOpen(false)}
-              className="min-h-[40px] px-4 rounded-xl bg-white/[0.05] border border-white/15 text-slate-300 hover:text-white cursor-pointer"
+              className="h-9 px-3.5 rounded-lg bg-white/[0.03] hover:bg-white/[0.07] border border-white/[0.1] text-[#e8e4f0] font-medium cursor-pointer"
             >
               Cancel
             </button>
@@ -2521,9 +3402,9 @@ export default function EventCheckInTab({ session, onShowToast, onForceReauth })
               type="button"
               disabled={isSavingOptions}
               onClick={handleSaveOptions}
-              className="min-h-[40px] px-5 rounded-xl btn-primary-purple font-bold text-white cursor-pointer disabled:opacity-50"
+              className="h-9 px-4 rounded-lg btn-primary-purple font-medium cursor-pointer disabled:opacity-50"
             >
-              {isSavingOptions ? 'SAVING...' : 'SAVE PRESETS'}
+              {isSavingOptions ? 'Saving...' : 'Save presets'}
             </button>
           </div>
         </div>

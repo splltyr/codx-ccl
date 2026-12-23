@@ -1,5 +1,5 @@
 // Officer-only attendance formatting & export helpers (/admin -> Event Check-In).
-// ExcelJS is dynamically imported ONLY inside exportAttendanceXlsx so zero ExcelJS bytes
+// ExcelJS is dynamically imported ONLY inside createAttendanceWorkbookBuffer so zero ExcelJS bytes
 // load on public routes or during initial /admin mount.
 
 const MANILA_TIME_ZONE = 'Asia/Manila';
@@ -96,6 +96,21 @@ export function buildExportFilename(eventInfo, count, ext) {
   return `CODX_${slug}_${todayYmd}_${count}-attendees.${ext}`;
 }
 
+export function normalizeAttendeeStatus(row) {
+  const s = String(row?.status || '').trim().toLowerCase();
+  if (s === 'archived') return 'archived';
+  if (s === 'checked_out') return 'checked_out';
+  return 'checked_in';
+}
+
+export function isCheckedOutRow(row) {
+  return normalizeAttendeeStatus(row) === 'checked_out';
+}
+
+export function isArchivedRow(row) {
+  return normalizeAttendeeStatus(row) === 'archived';
+}
+
 export const ATTENDANCE_HEADERS = [
   '#',
   'Student ID',
@@ -105,29 +120,42 @@ export const ATTENDANCE_HEADERS = [
   'Affiliation',
   'Method',
   'Checked In At',
-  'Date',
+  'Checked In Date',
+  'Checked Out At',
+  'Checked Out Date',
+  'Status',
   'Scanned By'
 ];
 
+// Main roster exports include BOTH 'checked_in' and 'checked_out' attendees (excluding only 'archived').
 export function buildExportRows(checkIns = []) {
-  return checkIns.map((row, idx) => {
-    const rawTs = row?.checkedInAt || row?.scannedAt || row?.clientCheckedInAt || row?.clientScannedAt || null;
-    const ts = formatManilaTimestamp(rawTs, Boolean(row?.hasPendingWrites && !rawTs));
-    const studentIdStr = String(row?.studentId ?? row?.id ?? '').trim();
+  return checkIns
+    .filter((row) => !isArchivedRow(row))
+    .map((row, idx) => {
+      const rawInTs = row?.checkedInAt || row?.scannedAt || row?.clientCheckedInAt || row?.clientScannedAt || null;
+      const inTs = formatManilaTimestamp(rawInTs, Boolean(row?.hasPendingWrites && !rawInTs));
+      const checkedOut = isCheckedOutRow(row);
+      const rawOutTs = checkedOut ? (row?.checkedOutAt || row?.checkedOutAtIso || null) : null;
+      const outTs = checkedOut && rawOutTs ? formatManilaTimestamp(rawOutTs, false) : null;
+      const studentIdStr = String(row?.studentId ?? row?.id ?? '').trim();
 
-    return {
-      index: idx + 1,
-      studentId: neutralizeFormulaCell(studentIdStr),
-      fullName: neutralizeFormulaCell(row?.name ? String(row.name).trim() : 'Walk-in'),
-      course: neutralizeFormulaCell(row?.course || ''),
-      section: neutralizeFormulaCell(row?.section || ''),
-      affiliation: neutralizeFormulaCell(row?.role || 'Attendee / Non-Member'),
-      method: formatCheckInMethod(row?.source),
-      checkedInAt: ts.time,
-      date: ts.date,
-      scannedBy: neutralizeFormulaCell(row?.scannedBy || 'CODXADMIN')
-    };
-  });
+      return {
+        index: idx + 1,
+        studentId: neutralizeFormulaCell(studentIdStr),
+        fullName: neutralizeFormulaCell(row?.name ? String(row.name).trim() : 'Walk-in'),
+        course: neutralizeFormulaCell(row?.course || ''),
+        section: neutralizeFormulaCell(row?.section || ''),
+        affiliation: neutralizeFormulaCell(row?.role || 'Attendee / Non-Member'),
+        method: formatCheckInMethod(row?.source),
+        checkedInAt: inTs.time,
+        checkedInDate: inTs.date,
+        checkedOutAt: outTs && outTs.valid ? outTs.time : '',
+        checkedOutDate: outTs && outTs.valid ? outTs.date : '',
+        statusLabel: checkedOut ? 'Checked Out' : 'Checked In',
+        isCheckedOut: checkedOut,
+        scannedBy: neutralizeFormulaCell(row?.scannedBy || 'CODXADMIN')
+      };
+    });
 }
 
 export function buildCsvContent(checkIns = []) {
@@ -149,7 +177,10 @@ export function buildCsvContent(checkIns = []) {
         esc(r.affiliation),
         esc(r.method),
         esc(r.checkedInAt),
-        esc(r.date),
+        esc(r.checkedInDate),
+        esc(r.checkedOutAt),
+        esc(r.checkedOutDate),
+        esc(r.statusLabel),
         esc(r.scannedBy)
       ].join(',')
     )
@@ -173,9 +204,10 @@ function triggerBlobDownload(blob, filename) {
 }
 
 export function exportAttendanceCsv(checkIns = [], eventInfo = {}) {
-  const csv = buildCsvContent(checkIns);
+  const rosterOnly = checkIns.filter((r) => !isArchivedRow(r));
+  const csv = buildCsvContent(rosterOnly);
   const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
-  const filename = buildExportFilename(eventInfo, checkIns.length, 'csv');
+  const filename = buildExportFilename(eventInfo, rosterOnly.length, 'csv');
   triggerBlobDownload(blob, filename);
   return filename;
 }
@@ -186,8 +218,13 @@ function computeSummaryBreakdown(rows) {
   const byAffiliation = new Map();
   let qrCount = 0;
   let manualCount = 0;
+  let stillInCount = 0;
+  let checkedOutCount = 0;
 
   for (const r of rows) {
+    if (r.isCheckedOut) checkedOutCount += 1;
+    else stillInCount += 1;
+
     if (r.method === 'Manual Entry') manualCount += 1;
     else qrCount += 1;
 
@@ -205,6 +242,8 @@ function computeSummaryBreakdown(rows) {
     Array.from(map.entries()).sort((a, b) => b[1] - a[1] || String(a[0]).localeCompare(String(b[0])));
 
   return {
+    stillInCount,
+    checkedOutCount,
     qrCount,
     manualCount,
     courses: sortEntriesDesc(byCourse),
@@ -226,7 +265,7 @@ export async function createAttendanceWorkbookBuffer(checkIns = [], eventInfo = 
   const summary = computeSummaryBreakdown(rows);
   const exportedTs = formatManilaTimestamp(new Date());
 
-  // --- SHEET 1: Attendance (Row 1 strictly headers for Excel sort/filter compatibility) ---
+  // --- SHEET 1: Attendance (Row 1 strictly headers; checked-out rows highlighted in soft emerald) ---
   const ws1 = workbook.addWorksheet('Attendance', {
     views: [{ state: 'frozen', ySplit: 1 }]
   });
@@ -238,7 +277,7 @@ export async function createAttendanceWorkbookBuffer(checkIns = [], eventInfo = 
     cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF3B0764' } };
     cell.alignment = {
       vertical: 'middle',
-      horizontal: colNumber === 1 || colNumber === 2 || colNumber === 8 || colNumber === 9 ? 'center' : 'left'
+      horizontal: [1, 2, 8, 9, 10, 11, 12].includes(colNumber) ? 'center' : 'left'
     };
     cell.border = {
       top: { style: 'thin', color: { argb: 'FF4C1D95' } },
@@ -258,26 +297,40 @@ export async function createAttendanceWorkbookBuffer(checkIns = [], eventInfo = 
       r.affiliation,
       r.method,
       r.checkedInAt,
-      r.date,
+      r.checkedInDate,
+      r.checkedOutAt,
+      r.checkedOutDate,
+      r.statusLabel,
       r.scannedBy
     ]);
     excelRow.height = 21;
     const isAlt = idx % 2 === 1;
-    const rowFillColor = isAlt ? 'FFF5F3FF' : 'FFFFFFFF';
+    // Highlight checked-out attendees directly in Attendance sheet with soft emerald tint
+    const rowFillColor = r.isCheckedOut
+      ? 'FFDCFCE7'
+      : isAlt
+        ? 'FFF5F3FF'
+        : 'FFFFFFFF';
 
     excelRow.eachCell({ includeEmpty: true }, (cell, colNumber) => {
-      cell.font = { name: 'Calibri', size: 11, color: { argb: 'FF0F172A' } };
+      const isHighlightCol = r.isCheckedOut && [10, 11, 12].includes(colNumber);
+      cell.font = {
+        name: 'Calibri',
+        size: 11,
+        bold: isHighlightCol,
+        color: { argb: isHighlightCol ? 'FF166534' : 'FF0F172A' }
+      };
       cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: rowFillColor } };
       cell.alignment = {
         vertical: 'middle',
-        horizontal: colNumber === 1 || colNumber === 8 || colNumber === 9 ? 'center' : 'left',
+        horizontal: [1, 8, 9, 10, 11, 12].includes(colNumber) ? 'center' : 'left',
         wrapText: false
       };
       cell.border = {
-        top: { style: 'thin', color: { argb: 'FFE2E8F0' } },
-        bottom: { style: 'thin', color: { argb: 'FFE2E8F0' } },
-        left: { style: 'thin', color: { argb: 'FFE2E8F0' } },
-        right: { style: 'thin', color: { argb: 'FFE2E8F0' } }
+        top: { style: 'thin', color: { argb: r.isCheckedOut ? 'FF86EFAC' : 'FFE2E8F0' } },
+        bottom: { style: 'thin', color: { argb: r.isCheckedOut ? 'FF86EFAC' : 'FFE2E8F0' } },
+        left: { style: 'thin', color: { argb: r.isCheckedOut ? 'FF86EFAC' : 'FFE2E8F0' } },
+        right: { style: 'thin', color: { argb: r.isCheckedOut ? 'FF86EFAC' : 'FFE2E8F0' } }
       };
       // Force text format on Student ID so leading zeros stay intact
       if (colNumber === 2) {
@@ -287,23 +340,26 @@ export async function createAttendanceWorkbookBuffer(checkIns = [], eventInfo = 
     });
   });
 
-  // Auto-fit column widths from header + actual values with sensible min/max caps
-  const minWidths = [6, 15, 22, 12, 11, 22, 14, 15, 14, 13];
-  const maxWidths = [8, 22, 42, 22, 18, 30, 18, 18, 18, 20];
+  // Auto-fit column widths across A..M with sensible min/max caps
+  const minWidths = [6, 15, 22, 12, 11, 22, 14, 15, 16, 16, 17, 14, 13];
+  const maxWidths = [8, 22, 42, 22, 18, 30, 18, 18, 18, 18, 18, 16, 20];
+  const colValues = [
+    (r) => String(r.index),
+    (r) => String(r.studentId),
+    (r) => String(r.fullName),
+    (r) => String(r.course),
+    (r) => String(r.section),
+    (r) => String(r.affiliation),
+    (r) => String(r.method),
+    (r) => String(r.checkedInAt),
+    (r) => String(r.checkedInDate),
+    (r) => String(r.checkedOutAt),
+    (r) => String(r.checkedOutDate),
+    (r) => String(r.statusLabel),
+    (r) => String(r.scannedBy)
+  ];
   ATTENDANCE_HEADERS.forEach((h, i) => {
     let maxLen = h.length;
-    const colValues = [
-      (r) => String(r.index),
-      (r) => String(r.studentId),
-      (r) => String(r.fullName),
-      (r) => String(r.course),
-      (r) => String(r.section),
-      (r) => String(r.affiliation),
-      (r) => String(r.method),
-      (r) => String(r.checkedInAt),
-      (r) => String(r.date),
-      (r) => String(r.scannedBy)
-    ];
     for (const r of rows) {
       const len = colValues[i](r).length;
       if (len > maxLen) maxLen = len;
@@ -311,7 +367,7 @@ export async function createAttendanceWorkbookBuffer(checkIns = [], eventInfo = 
     ws1.getColumn(i + 1).width = Math.min(maxWidths[i], Math.max(minWidths[i], maxLen + 4));
   });
 
-  ws1.autoFilter = 'A1:J1';
+  ws1.autoFilter = 'A1:M1';
 
   // --- SHEET 2: Summary ---
   const ws2 = workbook.addWorksheet('Summary');
@@ -330,7 +386,9 @@ export async function createAttendanceWorkbookBuffer(checkIns = [], eventInfo = 
     ['Schedule', eventInfo?.dateLabel || 'TBA'],
     ['Venue', eventInfo?.venue || 'FEU Diliman Campus'],
     ['Exported At (Asia/Manila)', `${exportedTs.time}, ${exportedTs.date}`],
-    ['Total Checked-In Attendees', rows.length],
+    ['Total Attendees', rows.length],
+    ['Still Checked In', summary.stillInCount],
+    ['Checked Out', summary.checkedOutCount],
     ['QR Scan Count', summary.qrCount],
     ['Manual Entry Count', summary.manualCount]
   ];
@@ -408,7 +466,9 @@ export async function createAttendanceWorkbookBuffer(checkIns = [], eventInfo = 
   return {
     buffer,
     filename: buildExportFilename(eventInfo, rows.length, 'xlsx'),
-    rowCount: rows.length
+    rowCount: rows.length,
+    stillInCount: summary.stillInCount,
+    checkedOutCount: summary.checkedOutCount
   };
 }
 

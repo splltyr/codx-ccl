@@ -45,6 +45,12 @@ service cloud.firestore {
       allow write: if isAdmin();
     }
 
+    // Editable Dex Q&A guide config (single doc, public read, officer-only write)
+    match /site_config/dex_qa {
+      allow read: if true;
+      allow write: if isAdmin();
+    }
+
     // Officer-only admin config (e.g., Google Sheets mirror endpoint & shared secret)
     match /site_config/admin_settings {
       allow read, write: if isAdmin();
@@ -73,20 +79,20 @@ service cloud.firestore {
     }
 
     // Event check-ins: officer-only read, create, and update (preserving original checkedInAt).
-    // Deletes are explicitly disabled so an accidental tap or bug can never erase check-ins mid-event.
+    // Two-step server-side deletion: neither active nor checked-out attendees can be deleted directly;
+    // only rows moved to 'archived' (Archive / Trash) can be deleted permanently.
     match /events/{eventId}/checkins/{studentId} {
       allow read, create: if isAdmin();
       allow update: if isAdmin()
         && (!('checkedInAt' in resource.data)
           || request.resource.data.checkedInAt == resource.data.checkedInAt);
-      allow delete: if false;
+      allow delete: if isAdmin() && resource.data.status == 'archived';
     }
 
-    // Legacy membership applications archive: public creation and client deletion disabled
+    // Retired legacy membership applications collection (now handled by Google Forms).
+    // Locked against all client reads/writes; historical records remain untouched in Console.
     match /applications/{id} {
-      allow create: if false;
-      allow read, update: if isAdmin();
-      allow delete: if false;
+      allow read, write: if false;
     }
 
     match /{document=**} {

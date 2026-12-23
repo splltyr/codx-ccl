@@ -23,7 +23,7 @@ export default function AdminApp() {
   }, [showToast]);
 
   return (
-    <div className="min-h-screen bg-gradient-to-b from-[#0c0519] via-[#090313] to-[#05010a] text-slate-100 font-['Outfit',sans-serif] selection:bg-[#6D28D9] selection:text-white">
+    <div className="admin-shell min-h-screen bg-[#090510] text-[#f3f1f7] font-['Outfit',system-ui,sans-serif] selection:bg-violet-600/60 selection:text-white">
       <ErrorBoundary>
         <AdminPortal standalone={true} isOpen={true} onShowToast={showToast} />
       </ErrorBoundary>
@@ -37,10 +37,10 @@ export default function AdminApp() {
         <div
           role="status"
           aria-live="polite"
-          className="fixed bottom-6 right-6 z-[9995] flex items-center gap-3 px-4 py-3 rounded-2xl bg-[#0e071c]/95 border border-[#8B5CF6]/50 shadow-[0_0_30px_rgba(139,92,246,0.3)] backdrop-blur-xl"
+          className="fixed bottom-5 right-5 z-[9995] flex items-center gap-2.5 px-3.5 py-2.5 rounded-lg bg-[#161024] border border-white/[0.12] shadow-[0_12px_32px_rgba(0,0,0,0.55)]"
         >
-          <span className="w-2 h-2 rounded-full bg-emerald-400 animate-ping inline-block" aria-hidden="true" />
-          <span className="text-xs font-mono font-semibold text-slate-200">{toastMsg}</span>
+          <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 inline-block shrink-0" aria-hidden="true" />
+          <span className="text-xs font-medium text-[#f3f1f7]">{toastMsg}</span>
         </div>
       )}
     </div>

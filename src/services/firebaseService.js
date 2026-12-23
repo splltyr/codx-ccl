@@ -28,6 +28,12 @@ import {
   browserLocalPersistence
 } from 'firebase/auth';
 import { readFramesFromIdb, writeFramesToIdb } from '../utils/frameCacheIdb';
+import {
+  DEX_QA_CACHE_KEY,
+  DEFAULT_DEX_GREETING,
+  DEFAULT_DEX_QA_ITEMS,
+  normalizeDexQaDoc
+} from '../utils/dexQa';
 
 export const ADMIN_EMAIL = 'codxadmin@codx-fb513.web.app';
 export const ADMIN_UID = 'NvFkQjnn7MPEJT5rXUjUvpF9Fhb2';
@@ -40,6 +46,7 @@ const LEGACY_STORAGE_KEYS = [
   'codx_official_v1_frames',
   'codx_official_v1_committees',
   'codx_official_v1_applications',
+  'codx_cache_v3_applications',
   'codx_official_v1_active_event'
 ];
 
@@ -51,7 +58,6 @@ const STORAGE_KEYS = {
   ACTIVE_EVENT: 'codx_cache_v3_active_event',
   EVENTS_LIST: 'codx_cache_v3_events_list',
   CHECKIN_OPTIONS: 'codx_cache_v3_checkin_options',
-  APPLICATIONS: 'codx_cache_v3_applications',
   CHECKIN_WAL: 'codx_checkin_wal_v1',
   SHEETS_CFG: 'codx_sheets_mirror_v1',
   CONFIG: 'codx_firebase_config_v2',
@@ -167,7 +173,6 @@ class FirebaseDataService {
       team: [],
       frames: [],
       tracks: [],
-      applications: [],
       activeEvent: []
     };
     this.publicListeners = {
@@ -429,12 +434,6 @@ class FirebaseDataService {
       }).catch(() => { });
       return;
     }
-    if (key === STORAGE_KEYS.APPLICATIONS) {
-      try {
-        localStorage.setItem(key, JSON.stringify({ schemaVersion: CACHE_SCHEMA_VERSION, syncedAt: Date.now(), items }));
-      } catch { }
-      return;
-    }
     const prev = this._readVersionedCache(key);
     this._writeVersionedCache(key, {
       version: version != null ? version : (prev?.version ?? null),
@@ -509,6 +508,7 @@ class FirebaseDataService {
             officersVersion: typeof data.officersVersion === 'number' ? data.officersVersion : 0,
             framesVersion: typeof data.framesVersion === 'number' ? data.framesVersion : 0,
             committeesVersion: typeof data.committeesVersion === 'number' ? data.committeesVersion : 0,
+            dexQaVersion: typeof data.dexQaVersion === 'number' ? data.dexQaVersion : 0,
             activeEvent,
             error: null
           };
@@ -543,6 +543,7 @@ class FirebaseDataService {
           officersVersion: null,
           framesVersion: null,
           committeesVersion: null,
+          dexQaVersion: null,
           activeEvent: fallbackEvent,
           error: null
         };
@@ -887,6 +888,7 @@ class FirebaseDataService {
         articlesVersion: existing.articlesVersion || 1,
         officersVersion: existing.officersVersion || 1,
         committeesVersion: existing.committeesVersion || 1,
+        dexQaVersion: existing.dexQaVersion || 1,
         activeEvent: existing.activeEvent || DEFAULT_ACTIVE_EVENT,
         ...patchFields,
         updatedAt: serverTimestamp()
@@ -1006,8 +1008,8 @@ class FirebaseDataService {
   }
 
   // --- ADMIN CRUD: FRAMES ---
-  subscribeFrames(callback) {
-    return this._subscribeAdminCollection('frames', 'frames', STORAGE_KEYS.FRAMES, callback);
+  subscribeFrames(callback, onError) {
+    return this._subscribeAdminCollection('frames', 'frames', STORAGE_KEYS.FRAMES, callback, onError);
   }
 
   getLocalFrames() {
@@ -1094,8 +1096,8 @@ class FirebaseDataService {
   }
 
   // --- ADMIN CRUD: ARTICLES & EVENTS ---
-  subscribeArticles(callback) {
-    return this._subscribeAdminCollection('articles', 'codx_articles', STORAGE_KEYS.ARTICLES, callback);
+  subscribeArticles(callback, onError) {
+    return this._subscribeAdminCollection('articles', 'codx_articles', STORAGE_KEYS.ARTICLES, callback, onError);
   }
 
   getLocalArticles() {
@@ -1335,8 +1337,8 @@ class FirebaseDataService {
   }
 
   // --- ADMIN CRUD: TEAM / MEMBERS ---
-  subscribeTeam(callback) {
-    return this._subscribeAdminCollection('team', 'codx_officers', STORAGE_KEYS.TEAM, callback);
+  subscribeTeam(callback, onError) {
+    return this._subscribeAdminCollection('team', 'codx_officers', STORAGE_KEYS.TEAM, callback, onError);
   }
 
   getLocalTeam() {
@@ -1418,8 +1420,8 @@ class FirebaseDataService {
   }
 
   // --- ADMIN CRUD: COMMITTEES & TRACKS ---
-  subscribeTracks(callback) {
-    return this._subscribeAdminCollection('tracks', 'codx_committees', STORAGE_KEYS.TRACKS, callback);
+  subscribeTracks(callback, onError) {
+    return this._subscribeAdminCollection('tracks', 'codx_committees', STORAGE_KEYS.TRACKS, callback, onError);
   }
 
   getLocalTracks() {
@@ -1483,71 +1485,140 @@ class FirebaseDataService {
     return true;
   }
 
-  // --- MEMBERSHIP APPLICATIONS ---
-  subscribeApplications(callback, onError) {
-    return this._subscribeAdminCollection('applications', 'applications', STORAGE_KEYS.APPLICATIONS, callback, onError);
+  // Legacy membership applications retired in favor of Google Forms.
+  // Collection is locked (allow read, write: if false) in firestore.rules.
+
+  // --- DEX Q&A CONFIG (single doc: site_config/dex_qa, lazy-loaded only when Dex opens) ---
+  getCachedDexQa() {
+    try {
+      const raw = localStorage.getItem(DEX_QA_CACHE_KEY);
+      if (!raw) return null;
+      const parsed = JSON.parse(raw);
+      if (!parsed || typeof parsed !== 'object') return null;
+      const normalized = normalizeDexQaDoc({
+        greeting: parsed.greeting,
+        items: parsed.items
+      });
+      return {
+        version: typeof parsed.version === 'number' ? parsed.version : null,
+        greeting: normalized.greeting,
+        items: normalized.items,
+        exists: true
+      };
+    } catch {
+      return null;
+    }
   }
 
-  getLocalApplications() {
-    return this._safeGetLocalAdminList(STORAGE_KEYS.APPLICATIONS);
+  _writeDexQaCache({ version = null, greeting, items }) {
+    try {
+      localStorage.setItem(
+        DEX_QA_CACHE_KEY,
+        JSON.stringify({
+          version,
+          syncedAt: Date.now(),
+          greeting,
+          items
+        })
+      );
+    } catch {
+      // ignore quota / private mode
+    }
   }
 
-  async submitApplication(appData) {
-    const cleanFullName = String(appData?.fullName || '').trim().slice(0, 120);
-    const cleanEmail = String(appData?.email || '').trim().slice(0, 150);
-    if (!cleanFullName || !cleanEmail) {
-      throw new Error('Full name and email address are required.');
-    }
-    if (typeof navigator !== 'undefined' && !navigator.onLine) {
-      throw new Error('You appear to be offline. Reconnect to Wi-Fi or data and click Retry.');
-    }
+  async fetchDexQaIfNeeded() {
+    const cached = this.getCachedDexQa();
+    const fallback = cached || {
+      version: null,
+      greeting: DEFAULT_DEX_GREETING,
+      items: DEFAULT_DEX_QA_ITEMS.map((it) => ({ ...it })),
+      exists: false
+    };
+
     if (!this.isFirebaseReady || !this.db) {
-      throw new Error('Cannot reach the CODX server right now. Please try again in a moment.');
+      return fallback;
     }
 
-    const newApp = this._cleanDoc({
-      ...appData,
-      fullName: cleanFullName,
-      email: cleanEmail,
-      nickname: String(appData?.nickname || '').trim().slice(0, 60),
-      discord: String(appData?.discord || '').trim().slice(0, 60),
-      interest: String(appData?.interest || '').trim().slice(0, 1000),
-      id: 'app-' + Date.now() + '-' + Math.floor(Math.random() * 1000),
-      status: 'pending',
-      createdAt: new Date().toISOString(),
-      _order: -Date.now()
-    });
+    try {
+      const manifest = await this.ensurePublicManifest(false);
+      const remoteVersion =
+        manifest && manifest.exists && typeof manifest.dexQaVersion === 'number'
+          ? manifest.dexQaVersion
+          : null;
+
+      if (cached && remoteVersion !== null && remoteVersion > 0 && cached.version === remoteVersion) {
+        return cached;
+      }
+
+      const snap = await withTimeout(
+        getDoc(doc(this.db, 'site_config', 'dex_qa')),
+        NETWORK_TIMEOUT_MS,
+        'Dex Q&A fetch'
+      );
+
+      if (!snap.exists()) {
+        return {
+          version: remoteVersion,
+          greeting: DEFAULT_DEX_GREETING,
+          items: DEFAULT_DEX_QA_ITEMS.map((it) => ({ ...it })),
+          exists: false
+        };
+      }
+
+      const normalized = normalizeDexQaDoc(snap.data() || {});
+      this._writeDexQaCache({
+        version: remoteVersion,
+        greeting: normalized.greeting,
+        items: normalized.items
+      });
+      return { ...normalized, version: remoteVersion };
+    } catch {
+      return fallback;
+    }
+  }
+
+  async fetchDexQaForAdmin() {
+    if (!this.isFirebaseReady || !this.db) {
+      return normalizeDexQaDoc(null);
+    }
+    const snap = await withTimeout(
+      getDocFromServer(doc(this.db, 'site_config', 'dex_qa')),
+      NETWORK_TIMEOUT_MS,
+      'Loading Dex Q&A'
+    );
+    if (!snap.exists()) {
+      return normalizeDexQaDoc(null);
+    }
+    return normalizeDexQaDoc(snap.data() || {});
+  }
+
+  async saveDexQaConfig({ greeting, items }) {
+    await this.ensureVerifiedAdminToken();
+    const normalized = normalizeDexQaDoc({ greeting, items });
+    const nextVersion = Date.now();
+    const ref = doc(this.db, 'site_config', 'dex_qa');
 
     await withTimeout(
-      setDoc(doc(this.db, 'applications', newApp.id), {
-        ...newApp,
-        createdAt: serverTimestamp()
-      }),
+      setDoc(
+        ref,
+        {
+          greeting: normalized.greeting,
+          items: normalized.items,
+          updatedAt: serverTimestamp()
+        },
+        { merge: true }
+      ),
       NETWORK_TIMEOUT_MS,
-      'Application submission'
+      'Saving Dex Q&A'
     );
 
-    return newApp;
-  }
-
-  async updateApplicationStatus(id, status) {
-    if (this.isFirebaseReady && this.db) {
-      try {
-        await setDoc(doc(this.db, 'applications', id), { status }, { merge: true });
-      } catch (err) {
-        this._reportSyncError('Update application status', err);
-        throw err;
-      }
-    }
-    const current = this.getLocalApplications();
-    const updated = current.map((a) => (a.id === id ? { ...a, status } : a));
-    this._safeSetLocalAdminList(STORAGE_KEYS.APPLICATIONS, updated);
-    this.listeners.applications.forEach((cb) => cb(updated));
-    return true;
-  }
-
-  async deleteApplication() {
-    throw new Error('Deleting legacy application records is disabled to protect archive history. Use Archive instead.');
+    await this._bumpManifest({ dexQaVersion: nextVersion });
+    this._writeDexQaCache({
+      version: nextVersion,
+      greeting: normalized.greeting,
+      items: normalized.items
+    });
+    return { ...normalized, version: nextVersion };
   }
 
   // --- ADMIN ACTIVE EVENT BANNER & PUBLIC MANIFEST SYNC ---
@@ -2028,11 +2099,22 @@ class FirebaseDataService {
           data.clientCheckedInAt ||
           data.clientScannedAt ||
           '';
+        const rawStatus = String(data.status || '').trim().toLowerCase();
+        const normalizedStatus =
+          rawStatus === 'archived'
+            ? 'archived'
+            : rawStatus === 'checked_out'
+              ? 'checked_out'
+              : 'checked_in';
         return {
           ...data,
           id: d.id,
+          status: normalizedStatus,
           checkedInAt: ts,
           scannedAt: ts,
+          checkedOutAt: normalizeTimestamp(data.checkedOutAt) || data.checkedOutAtIso || '',
+          archivedAt: normalizeTimestamp(data.archivedAt) || data.archivedAtIso || '',
+          archivedFromStatus: data.archivedFromStatus === 'checked_out' ? 'checked_out' : (data.archivedFromStatus ? 'checked_in' : ''),
           hasPendingWrites: false
         };
       })
@@ -2082,6 +2164,14 @@ class FirebaseDataService {
     }
     this._writeAllWal(all);
     return idx >= 0 ? all[idx] : entry;
+  }
+
+  _removeWalEntry(eventId, docId) {
+    const all = this._readAllWal();
+    const next = all.filter((x) => !(x.eventId === eventId && x.docId === docId));
+    if (next.length !== all.length) {
+      this._writeAllWal(next);
+    }
   }
 
   getSheetsMirrorConfig() {
@@ -2221,12 +2311,19 @@ class FirebaseDataService {
     }
 
     const source = options.source === 'manual' ? 'manual' : 'qr';
+    const statusToResult = (st) =>
+      st === 'archived'
+        ? 'previously_archived'
+        : st === 'checked_out'
+          ? 'previously_checked_out'
+          : 'already_checked_in';
+
     const knownExisting = Array.isArray(options.knownCheckIns)
       ? options.knownCheckIns.find((x) => x.id === attendee.docId || x.studentId === attendee.studentId)
       : null;
     if (knownExisting) {
       return {
-        status: 'already_checked_in',
+        status: statusToResult(knownExisting.status),
         attendee: knownExisting
       };
     }
@@ -2245,10 +2342,22 @@ class FirebaseDataService {
           prev.clientCheckedInAt ||
           prev.scannedAt ||
           '';
+        const outTs = normalizeTimestamp(prev.checkedOutAt) || prev.checkedOutAtIso || '';
+        const archTs = normalizeTimestamp(prev.archivedAt) || prev.archivedAtIso || '';
+        const rawPrevStatus = String(prev.status || '').trim().toLowerCase();
+        const prevStatus =
+          rawPrevStatus === 'archived'
+            ? 'archived'
+            : rawPrevStatus === 'checked_out'
+              ? 'checked_out'
+              : 'checked_in';
         const mergedAttendee = {
           ...prev,
           id: existingSnap.id,
-          checkedInAt: origTs
+          status: prevStatus,
+          checkedInAt: origTs,
+          checkedOutAt: outTs,
+          archivedAt: archTs
         };
         this._upsertWalEntry({
           eventId: safeEventId,
@@ -2259,18 +2368,22 @@ class FirebaseDataService {
           section: mergedAttendee.section || attendee.section,
           role: mergedAttendee.role || attendee.role,
           source: mergedAttendee.source || source,
+          status: prevStatus,
           checkedInAt: origTs || new Date().toISOString(),
+          checkedOutAt: outTs || '',
+          archivedAt: archTs || '',
+          archivedFromStatus: prev.archivedFromStatus || '',
           synced: true
         });
         return {
-          status: 'already_checked_in',
+          status: statusToResult(prevStatus),
           attendee: mergedAttendee
         };
       }
     } catch {
       if (localWalExisting) {
         return {
-          status: 'already_checked_in',
+          status: statusToResult(localWalExisting.status),
           attendee: localWalExisting
         };
       }
@@ -2278,7 +2391,7 @@ class FirebaseDataService {
 
     if (localWalExisting) {
       return {
-        status: 'already_checked_in',
+        status: statusToResult(localWalExisting.status),
         attendee: localWalExisting
       };
     }
@@ -2290,6 +2403,7 @@ class FirebaseDataService {
       course: attendee.course || '',
       section: attendee.section || '',
       role: attendee.role || 'Attendee / Non-Member',
+      status: 'checked_in',
       source,
       eventId: safeEventId,
       rawQr: attendee.raw || '',
@@ -2340,9 +2454,215 @@ class FirebaseDataService {
     };
   }
 
+  async checkOutAttendee(eventId, studentId) {
+    await this.ensureVerifiedAdminToken();
+    const safeEventId = String(eventId || '').trim().replace(/[^A-Za-z0-9_-]/g, '-');
+    const docId = String(studentId || '').trim().toUpperCase().replace(/[^A-Z0-9_-]/g, '');
+    if (!safeEventId || !docId) {
+      throw new Error('Invalid event or student ID.');
+    }
+
+    const nowIso = new Date().toISOString();
+    const docRef = doc(this.db, 'events', safeEventId, 'checkins', docId);
+    // Merge update preserves original checkedInAt untouched (enforced by firestore.rules too).
+    await setDoc(
+      docRef,
+      {
+        status: 'checked_out',
+        checkedOutAt: serverTimestamp(),
+        checkedOutAtIso: nowIso,
+        updatedAt: serverTimestamp()
+      },
+      { merge: true }
+    );
+    await waitForPendingWrites(this.db).catch(() => {});
+
+    // Keep local WAL aligned so Sync Now / flushPendingWal cannot revert status back to checked_in
+    const existingWal = this._readAllWal().find(
+      (x) => x.eventId === safeEventId && x.docId === docId
+    );
+    if (existingWal) {
+      this._upsertWalEntry({
+        ...existingWal,
+        status: 'checked_out',
+        checkedOutAt: nowIso,
+        synced: true
+      });
+    } else {
+      this._upsertWalEntry({
+        eventId: safeEventId,
+        docId,
+        studentId: docId,
+        status: 'checked_out',
+        checkedOutAt: nowIso,
+        synced: true
+      });
+    }
+    return { status: 'checked_out', checkedOutAt: nowIso };
+  }
+
+  async undoCheckOutAttendee(eventId, studentId) {
+    await this.ensureVerifiedAdminToken();
+    const safeEventId = String(eventId || '').trim().replace(/[^A-Za-z0-9_-]/g, '-');
+    const docId = String(studentId || '').trim().toUpperCase().replace(/[^A-Z0-9_-]/g, '');
+    if (!safeEventId || !docId) {
+      throw new Error('Invalid event or student ID.');
+    }
+
+    const docRef = doc(this.db, 'events', safeEventId, 'checkins', docId);
+    // Keeps original checkedInAt untouched and clears checked-out metadata.
+    await setDoc(
+      docRef,
+      {
+        status: 'checked_in',
+        checkedOutAt: deleteField(),
+        checkedOutAtIso: deleteField(),
+        updatedAt: serverTimestamp()
+      },
+      { merge: true }
+    );
+    await waitForPendingWrites(this.db).catch(() => {});
+
+    const existingWal = this._readAllWal().find(
+      (x) => x.eventId === safeEventId && x.docId === docId
+    );
+    if (existingWal) {
+      this._upsertWalEntry({
+        ...existingWal,
+        status: 'checked_in',
+        checkedOutAt: '',
+        synced: true
+      });
+    }
+    return { status: 'checked_in' };
+  }
+
+  // Backward-compatible alias for any callers using the previous name
+  async restoreCheckInAttendee(eventId, studentId) {
+    return this.undoCheckOutAttendee(eventId, studentId);
+  }
+
+  async archiveAttendee(eventId, studentId, currentStatus = 'checked_in') {
+    await this.ensureVerifiedAdminToken();
+    const safeEventId = String(eventId || '').trim().replace(/[^A-Za-z0-9_-]/g, '-');
+    const docId = String(studentId || '').trim().toUpperCase().replace(/[^A-Z0-9_-]/g, '');
+    if (!safeEventId || !docId) {
+      throw new Error('Invalid event or student ID.');
+    }
+
+    const fromStatus = currentStatus === 'checked_out' ? 'checked_out' : 'checked_in';
+    const nowIso = new Date().toISOString();
+    const docRef = doc(this.db, 'events', safeEventId, 'checkins', docId);
+    // Merge update preserves original checkedInAt and any existing checkedOutAt / checkedOutAtIso.
+    await setDoc(
+      docRef,
+      {
+        status: 'archived',
+        archivedAt: serverTimestamp(),
+        archivedAtIso: nowIso,
+        archivedFromStatus: fromStatus,
+        updatedAt: serverTimestamp()
+      },
+      { merge: true }
+    );
+    await waitForPendingWrites(this.db).catch(() => {});
+
+    const existingWal = this._readAllWal().find(
+      (x) => x.eventId === safeEventId && x.docId === docId
+    );
+    if (existingWal) {
+      this._upsertWalEntry({
+        ...existingWal,
+        status: 'archived',
+        archivedAt: nowIso,
+        archivedFromStatus: fromStatus,
+        synced: true
+      });
+    } else {
+      this._upsertWalEntry({
+        eventId: safeEventId,
+        docId,
+        studentId: docId,
+        status: 'archived',
+        archivedAt: nowIso,
+        archivedFromStatus: fromStatus,
+        synced: true
+      });
+    }
+    return { status: 'archived', archivedAt: nowIso, archivedFromStatus: fromStatus };
+  }
+
+  async restoreArchivedAttendee(eventId, studentId, archivedFromStatus = 'checked_in') {
+    await this.ensureVerifiedAdminToken();
+    const safeEventId = String(eventId || '').trim().replace(/[^A-Za-z0-9_-]/g, '-');
+    const docId = String(studentId || '').trim().toUpperCase().replace(/[^A-Z0-9_-]/g, '');
+    if (!safeEventId || !docId) {
+      throw new Error('Invalid event or student ID.');
+    }
+
+    const restoredStatus = archivedFromStatus === 'checked_out' ? 'checked_out' : 'checked_in';
+    const docRef = doc(this.db, 'events', safeEventId, 'checkins', docId);
+    // Restores prior status while keeping checkedInAt (and checkedOutAt if present).
+    await setDoc(
+      docRef,
+      {
+        status: restoredStatus,
+        archivedAt: deleteField(),
+        archivedAtIso: deleteField(),
+        archivedFromStatus: deleteField(),
+        updatedAt: serverTimestamp()
+      },
+      { merge: true }
+    );
+    await waitForPendingWrites(this.db).catch(() => {});
+
+    const existingWal = this._readAllWal().find(
+      (x) => x.eventId === safeEventId && x.docId === docId
+    );
+    if (existingWal) {
+      this._upsertWalEntry({
+        ...existingWal,
+        status: restoredStatus,
+        archivedAt: '',
+        archivedFromStatus: '',
+        synced: true
+      });
+    }
+    return { status: restoredStatus };
+  }
+
+  async deleteArchivedAttendee(eventId, studentId) {
+    await this.ensureVerifiedAdminToken();
+    const safeEventId = String(eventId || '').trim().replace(/[^A-Za-z0-9_-]/g, '-');
+    const docId = String(studentId || '').trim().toUpperCase().replace(/[^A-Z0-9_-]/g, '');
+    if (!safeEventId || !docId) {
+      throw new Error('Invalid event or student ID.');
+    }
+
+    const docRef = doc(this.db, 'events', safeEventId, 'checkins', docId);
+    // Re-check live server status before attempting permanent delete (matches firestore.rules).
+    const snap = await withTimeout(
+      getDocFromServer(docRef),
+      NETWORK_TIMEOUT_MS,
+      'Verifying attendee status'
+    );
+    if (snap.exists() && snap.data()?.status !== 'archived') {
+      throw new Error('Attendee must be moved to Archive / Trash before permanent deletion.');
+    }
+
+    if (snap.exists()) {
+      await deleteDoc(docRef);
+    }
+    // Remove only this event + student entry from WAL so Sync Now cannot resurrect the row
+    this._removeWalEntry(safeEventId, docId);
+    return { deleted: true };
+  }
+
   async flushPendingWal(eventId) {
     if (!this.isFirebaseReady || !this.db) return 0;
-    const pending = this.getCheckInWal(eventId).filter((x) => !x.synced);
+    const pending = this.getCheckInWal(eventId).filter(
+      (x) => !x.synced && x.status !== 'checked_out' && x.status !== 'archived'
+    );
     let syncedCount = 0;
     for (const item of pending) {
       try {
@@ -2360,6 +2680,7 @@ class FirebaseDataService {
             course: item.course || '',
             section: item.section || '',
             role: item.role || 'Attendee / Non-Member',
+            status: 'checked_in',
             source: item.source || 'qr',
             eventId: item.eventId,
             rawQr: item.rawQr || '',
@@ -2368,9 +2689,27 @@ class FirebaseDataService {
             checkedInAt: serverTimestamp(),
             scannedAt: serverTimestamp()
           });
+          await waitForPendingWrites(this.db);
+          this._upsertWalEntry({ eventId: item.eventId, docId: item.docId, status: 'checked_in', synced: true });
+        } else {
+          const prev = existing.data() || {};
+          const rawPrevStatus = String(prev.status || '').trim().toLowerCase();
+          const prevStatus =
+            rawPrevStatus === 'archived'
+              ? 'archived'
+              : rawPrevStatus === 'checked_out'
+                ? 'checked_out'
+                : 'checked_in';
+          this._upsertWalEntry({
+            eventId: item.eventId,
+            docId: item.docId,
+            status: prevStatus,
+            checkedOutAt: normalizeTimestamp(prev.checkedOutAt) || prev.checkedOutAtIso || '',
+            archivedAt: normalizeTimestamp(prev.archivedAt) || prev.archivedAtIso || '',
+            archivedFromStatus: prev.archivedFromStatus || '',
+            synced: true
+          });
         }
-        await waitForPendingWrites(this.db);
-        this._upsertWalEntry({ eventId: item.eventId, docId: item.docId, synced: true });
         syncedCount += 1;
       } catch { }
     }
@@ -2423,11 +2762,22 @@ class FirebaseDataService {
                   data.clientCheckedInAt ||
                   data.clientScannedAt ||
                   '';
+                const rawStatus = String(data.status || '').trim().toLowerCase();
+                const normalizedStatus =
+                  rawStatus === 'archived'
+                    ? 'archived'
+                    : rawStatus === 'checked_out'
+                      ? 'checked_out'
+                      : 'checked_in';
                 return {
                   ...data,
                   id: d.id,
+                  status: normalizedStatus,
                   checkedInAt: ts,
                   scannedAt: ts,
+                  checkedOutAt: normalizeTimestamp(data.checkedOutAt) || data.checkedOutAtIso || '',
+                  archivedAt: normalizeTimestamp(data.archivedAt) || data.archivedAtIso || '',
+                  archivedFromStatus: data.archivedFromStatus === 'checked_out' ? 'checked_out' : (data.archivedFromStatus ? 'checked_in' : ''),
                   hasPendingWrites: d.metadata.hasPendingWrites
                 };
               })
@@ -2656,7 +3006,7 @@ class FirebaseDataService {
 
   // Unified server-first sync for Sync Now / Retry Sync buttons in /admin.
   // Always hits Cloud Firestore server directly (never masks stale cache as live).
-  async forceSyncFromServer({ selectedEventId = '', forceTokenRefresh = false, includeApplications = false } = {}) {
+  async forceSyncFromServer({ selectedEventId = '', forceTokenRefresh = false } = {}) {
     if (typeof navigator !== 'undefined' && !navigator.onLine) {
       const err = new Error('Offline: device has no internet connection. Queued check-ins remain saved locally.');
       err.code = 'offline';
@@ -2795,38 +3145,13 @@ class FirebaseDataService {
         }
       }
 
-      let applicationsCount = null;
-      if (includeApplications) {
-        let appsSnap;
-        try {
-          appsSnap = await withTimeout(
-            getDocsFromServer(collection(this.db, 'applications')),
-            NETWORK_TIMEOUT_MS,
-            'Syncing applications'
-          );
-        } catch (e) {
-          throw tagError(e, 'applications', 'getDocsFromServer (list)');
-        }
-        const apps = this._sortDocs(
-          appsSnap.docs.map((d) => ({
-            ...d.data(),
-            id: d.id,
-            createdAt: normalizeTimestamp(d.data()?.createdAt)
-          }))
-        );
-        applicationsCount = apps.length;
-        this._safeSetLocalAdminList(STORAGE_KEYS.APPLICATIONS, apps);
-        this.listeners.applications.forEach((cb) => cb(apps));
-      }
-
       return {
         syncedAt: Date.now(),
         events,
         activeEvent: liveBanner,
         checkinOptions,
         resolvedEventId,
-        checkIns,
-        applicationsCount
+        checkIns
       };
     };
 

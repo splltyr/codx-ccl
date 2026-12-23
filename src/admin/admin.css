@@ -1,0 +1,152 @@
+/* Scoped /admin-only ops-tool styling (never imported by /, /lite, or /pass).
+   Calm Linear / Vercel / Raycast dark aesthetic adapted to CODX deep amethyst + muted champagne gold. */
+
+.admin-shell {
+  background-color: #090510;
+  color: #f3f1f7;
+  font-family: 'Outfit', system-ui, -apple-system, sans-serif;
+  -webkit-font-smoothing: antialiased;
+}
+
+.admin-no-scrollbar {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+
+.admin-no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
+/* Flatten heavy frosted-glow panels inside /admin without touching public routes */
+.admin-shell .glass-panel,
+.admin-modal .glass-panel {
+  background: #110b1c;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  border-color: rgba(255, 255, 255, 0.08);
+  box-shadow: none;
+}
+
+.admin-shell .glass-card {
+  background: #110b1c;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  border-color: rgba(255, 255, 255, 0.07);
+  border-radius: 0.75rem;
+  box-shadow: none;
+  transition: border-color 0.15s ease, background-color 0.15s ease;
+}
+
+.admin-shell .glass-card:hover {
+  background: #140d21;
+  border-color: rgba(255, 255, 255, 0.12);
+  transform: none;
+  box-shadow: none;
+}
+
+.admin-shell .glass-input,
+.admin-modal .glass-input {
+  background: rgba(0, 0, 0, 0.32);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  border-radius: 0.5rem;
+  color: #f3f1f7;
+  min-height: 38px;
+  font-family: 'Outfit', system-ui, sans-serif;
+  font-size: 0.8125rem;
+  box-shadow: none;
+  transition: border-color 0.15s ease, background-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.admin-shell .glass-input::placeholder,
+.admin-modal .glass-input::placeholder {
+  color: #766e88;
+}
+
+.admin-shell .glass-input:focus,
+.admin-modal .glass-input:focus {
+  outline: none;
+  background: rgba(0, 0, 0, 0.44);
+  border-color: rgba(139, 92, 246, 0.65);
+  box-shadow: 0 0 0 2px rgba(139, 92, 246, 0.18);
+}
+
+/* Crisp single primary brand button (muted violet, zero glow spam) */
+.admin-shell .btn-primary-purple,
+.admin-modal .btn-primary-purple {
+  background-color: #7c3aed;
+  color: #ffffff;
+  border: 1px solid rgba(167, 139, 250, 0.3);
+  border-radius: 0.5rem;
+  font-family: 'Outfit', system-ui, sans-serif;
+  font-weight: 500;
+  letter-spacing: 0;
+  box-shadow: none;
+  transition: background-color 0.15s ease, border-color 0.15s ease;
+}
+
+.admin-shell .btn-primary-purple:hover:not(:disabled),
+.admin-modal .btn-primary-purple:hover:not(:disabled) {
+  background-color: #6d28d9;
+  border-color: rgba(196, 181, 253, 0.45);
+  box-shadow: none;
+  transform: none;
+}
+
+/* Restrained ghost/champagne secondary button */
+.admin-shell .btn-glass-gold,
+.admin-modal .btn-glass-gold {
+  background: rgba(255, 255, 255, 0.03);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  border-radius: 0.5rem;
+  color: #e8e4f0;
+  font-family: 'Outfit', system-ui, sans-serif;
+  font-weight: 500;
+  letter-spacing: 0;
+  box-shadow: none;
+  transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+}
+
+.admin-shell .btn-glass-gold:hover:not(:disabled),
+.admin-modal .btn-glass-gold:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.07);
+  border-color: rgba(217, 184, 91, 0.4);
+  color: #e5c870;
+  box-shadow: none;
+  transform: none;
+}
+
+/* Soften loud safety-yellow utility text classes inside /admin only */
+.admin-shell .admin-gold-text,
+.admin-modal .admin-gold-text {
+  color: #d9b85b;
+}
+
+.admin-shell .admin-mono,
+.admin-modal .admin-mono {
+  font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-variant-numeric: tabular-nums;
+}
+
+.admin-modal-card {
+  background-color: #110b1c;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  border-radius: 0.75rem;
+  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.7);
+  color: #f3f1f7;
+  font-family: 'Outfit', system-ui, sans-serif;
+}
+
+/* Subtle dark scrollbars inside /admin */
+.admin-shell ::-webkit-scrollbar-thumb,
+.admin-modal ::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.12);
+}
+
+.admin-shell ::-webkit-scrollbar-thumb:hover,
+.admin-modal ::-webkit-scrollbar-thumb:hover {
+  background: rgba(139, 92, 246, 0.45);
+}

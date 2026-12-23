@@ -85,7 +85,9 @@ export default function CyberBackground({ isPaused = false }) {
         if (mDist < mouse.radius) {
           if (!stars[i].isCursorConnected) {
             stars[i].isCursorConnected = true;
-            cyberAudio.playConstellationCrackleHum();
+            if (!cyberAudio.isXmasMusicPlaying()) {
+              cyberAudio.playConstellationCrackleHum();
+            }
           }
           const mOpacity = (1 - mDist / mouse.radius) * 0.35;
           ctx.beginPath();

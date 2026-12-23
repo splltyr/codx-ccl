@@ -349,12 +349,17 @@ class CyberAudioSystem {
   constructor() {
     this.ctx = null;
     this.isMuted = true;
+    this.isAmbientPlaying = false;
     this.masterMusicGain = null;
     this.reverbInput = null;
     this.schedulerTimer = null;
     this.eventIndex = 0;
     this.loopStartTime = 0;
     this.noiseBuffer = null;
+  }
+
+  isXmasMusicPlaying() {
+    return Boolean(!this.isMuted && this.isAmbientPlaying && this.masterMusicGain);
   }
 
   init() {
@@ -440,11 +445,12 @@ class CyberAudioSystem {
     }
   }
 
-  // Two-note festive celesta bell sparkle
+  // Two-note festive celesta bell sparkle (softened when Christmas music plays)
   playChime(freq = 659.25, duration = 0.36) {
     if (this.isMuted || !this.ctx) return;
     try {
       const now = this.ctx.currentTime;
+      const peakGain = this.isXmasMusicPlaying() ? 0.014 : 0.024;
       [freq, freq * 1.5].forEach((f, idx) => {
         const start = now + idx * 0.07;
         const osc = this.ctx.createOscillator();
@@ -458,10 +464,10 @@ class CyberAudioSystem {
         harmonic.frequency.setValueAtTime(f * 2, start);
 
         gain.gain.setValueAtTime(0.0001, start);
-        gain.gain.linearRampToValueAtTime(0.03, start + 0.01);
+        gain.gain.linearRampToValueAtTime(peakGain, start + 0.01);
         gain.gain.exponentialRampToValueAtTime(0.0001, start + duration);
 
-        hGain.gain.setValueAtTime(0.009, start);
+        hGain.gain.setValueAtTime(peakGain * 0.3, start);
         hGain.gain.exponentialRampToValueAtTime(0.0001, start + duration * 0.45);
 
         osc.connect(gain);
@@ -532,32 +538,38 @@ class CyberAudioSystem {
     this.scheduleSleighBell(this.ctx.currentTime, volume);
   }
 
-  // Gentle twinkling snow-chime when cursor passes near background stars
+  // Soft consonant C-major pentatonic star chime (suppressed whenever Christmas music is playing)
   playConstellationCrackleHum() {
-    if (this.isMuted || !this.ctx) return;
+    if (this.isMuted || this.isXmasMusicPlaying() || !this.ctx) return;
     try {
       const now = this.ctx.currentTime;
-      if (this._lastHumTime && now - this._lastHumTime < 0.45) {
+      if (this._lastHumTime && now - this._lastHumTime < 0.9) {
         return;
       }
       this._lastHumTime = now;
 
-      const winterNotes = [NOTE.C6, 1318.51, 1567.98, 1760.00, 2093.00];
-      const freq = winterNotes[Math.floor(Math.random() * winterNotes.length)];
+      // Locked to gentle C-major pentatonic so standalone chimes always stay consonant
+      const pentatonicNotes = [NOTE.C5, NOTE.D5, NOTE.E5, NOTE.G5, NOTE.A5, NOTE.C6];
+      const freq = pentatonicNotes[Math.floor(Math.random() * pentatonicNotes.length)];
 
       const osc = this.ctx.createOscillator();
+      const filter = this.ctx.createBiquadFilter();
       const gain = this.ctx.createGain();
-      osc.type = 'sine';
+      osc.type = 'triangle';
       osc.frequency.setValueAtTime(freq, now);
 
-      gain.gain.setValueAtTime(0.0001, now);
-      gain.gain.linearRampToValueAtTime(0.011, now + 0.02);
-      gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.55);
+      filter.type = 'lowpass';
+      filter.frequency.setValueAtTime(1600, now);
 
-      osc.connect(gain);
+      gain.gain.setValueAtTime(0.0001, now);
+      gain.gain.linearRampToValueAtTime(0.0065, now + 0.035);
+      gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.65);
+
+      osc.connect(filter);
+      filter.connect(gain);
       gain.connect(this.ctx.destination);
       osc.start(now);
-      osc.stop(now + 0.56);
+      osc.stop(now + 0.68);
     } catch {
       // ignore
     }
@@ -565,7 +577,7 @@ class CyberAudioSystem {
 
   // Warm Holiday Choir/Cathedral Swell on Rocket Intro scroll milestones
   playIntroChordSwell(stage = 0) {
-    if (this.isMuted) return;
+    if (this.isMuted || this.isXmasMusicPlaying()) return;
     try {
       this.init();
       if (!this.ctx) return;
@@ -620,9 +632,9 @@ class CyberAudioSystem {
     }
   }
 
-  // Festive "Jingle Bells" motif chirp when Dextron greets the user
+  // Festive "Jingle Bells" motif chirp when Dex greets the user (skipped while Xmas track plays)
   playDextronRobotVoice() {
-    if (this.isMuted) return;
+    if (this.isMuted || this.isXmasMusicPlaying()) return;
     try {
       this.init();
       if (!this.ctx) return;
@@ -712,7 +724,9 @@ class CyberAudioSystem {
 
       whiteNoise.start(now);
       whiteNoise.stop(now + duration);
-      this.playSleighBell(0.014);
+      if (!this.isXmasMusicPlaying()) {
+        this.playSleighBell(0.012);
+      }
     } catch {
       // ignore
     }
@@ -895,6 +909,7 @@ class CyberAudioSystem {
 
       this.masterMusicGain = master;
       this.reverbInput = revIn;
+      this.isAmbientPlaying = true;
       this.eventIndex = 0;
       this.loopStartTime = now + 0.08;
 
@@ -946,6 +961,7 @@ class CyberAudioSystem {
 
     const masterToClose = this.masterMusicGain;
     const revToClose = this.reverbInput;
+    this.isAmbientPlaying = false;
     this.masterMusicGain = null;
     this.reverbInput = null;
 

@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef, Suspense, lazy } from 'react';
+import React, { useState, useEffect, useRef, useCallback, Suspense, lazy } from 'react';
 import {
   Lock,
   Trash2,
@@ -13,12 +13,6 @@ import {
   Upload,
   ExternalLink,
   Globe,
-  UserCheck,
-  Archive,
-  Inbox,
-  Mail,
-  MessageSquare,
-  Search,
   Eye,
   EyeOff,
   QrCode,
@@ -27,7 +21,8 @@ import {
   Link,
   CheckCircle,
   Loader2,
-  RefreshCw
+  RefreshCw,
+  MessageCircle
 } from 'lucide-react';
 import { GithubIcon, LinkedinIcon, FacebookIcon } from './BrandIcons';
 import { firebaseData } from '../services/firebaseService';
@@ -42,10 +37,16 @@ import {
 } from '../admin/cloudinaryService';
 import FrameWindowEditor from '../admin/FrameWindowEditor';
 import { DEFAULT_PHOTO_WINDOW, normalizePhotoWindow } from '../utils/frameWindow';
+import {
+  MAX_FRAME_CAPTION_LENGTH,
+  normalizeFrameCaption,
+  getActiveFrameCaption
+} from '../utils/frameCaption';
 import { cyberAudio } from '../utils/audioSynth';
 import ModalPortal from './ModalPortal';
 
 const EventCheckInTab = lazy(() => import('./EventCheckInTab'));
+const DexQaTab = lazy(() => import('../admin/DexQaTab'));
 
 export default function AdminPortal({ isOpen = true, onClose, onShowToast, standalone = false }) {
   const [session, setSession] = useState(null);
@@ -68,18 +69,13 @@ export default function AdminPortal({ isOpen = true, onClose, onShowToast, stand
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [loginError, setLoginError] = useState('');
-  const [activeTab, setActiveTab] = useState('event-checkin'); // 'event-checkin' | 'articles' | 'team' | 'frames' | 'applications' | 'tracks'
+  const [activeTab, setActiveTab] = useState('event-checkin'); // 'event-checkin' | 'articles' | 'team' | 'frames' | 'tracks'
 
   // Data collections
   const [frames, setFrames] = useState([]);
   const [articles, setArticles] = useState([]);
   const [team, setTeam] = useState([]);
-  const [applications, setApplications] = useState([]);
   const [tracks, setTracks] = useState([]);
-
-  // Applications Filter & Search
-  const [appFilter, setAppFilter] = useState('all'); // 'all' | 'pending' | 'approved' | 'archived'
-  const [appSearch, setAppSearch] = useState('');
 
   // Committee / Track Form State
   const [editingTrack, setEditingTrack] = useState(null);
@@ -124,7 +120,9 @@ export default function AdminPortal({ isOpen = true, onClose, onShowToast, stand
     overlayUrl: '',
     public_id: '',
     description: '',
-    photoWindow: { ...DEFAULT_PHOTO_WINDOW }
+    photoWindow: { ...DEFAULT_PHOTO_WINDOW },
+    captionEnabled: false,
+    caption: ''
   });
 
   // Tab 2: Article & Event Form State + @FEUD.CODX Batch Importer
@@ -179,7 +177,6 @@ export default function AdminPortal({ isOpen = true, onClose, onShowToast, stand
           setFrames([]);
           setArticles([]);
           setTeam([]);
-          setApplications([]);
           setTracks([]);
         }
       },
@@ -199,10 +196,7 @@ export default function AdminPortal({ isOpen = true, onClose, onShowToast, stand
       return undefined;
     }
 
-    const unsubFrames = firebaseData.subscribeFrames(setFrames);
-    const unsubArticles = firebaseData.subscribeArticles(setArticles);
-    const unsubTeam = firebaseData.subscribeTeam(setTeam);
-    const unsubApps = firebaseData.subscribeApplications(setApplications, (err, diag) => {
+    const handleAdminSubError = (err, diag) => {
       const code = err?.code || 'sync-error';
       if (code === 'permission-denied' || code === 'unauthenticated') {
         setProtectedSyncError(
@@ -210,14 +204,17 @@ export default function AdminPortal({ isOpen = true, onClose, onShowToast, stand
         );
         setProtectedSyncDiag(diag || err?.diagnostics || null);
       }
-    });
-    const unsubTracks = firebaseData.subscribeTracks(setTracks);
+    };
+
+    const unsubFrames = firebaseData.subscribeFrames(setFrames, handleAdminSubError);
+    const unsubArticles = firebaseData.subscribeArticles(setArticles, handleAdminSubError);
+    const unsubTeam = firebaseData.subscribeTeam(setTeam, handleAdminSubError);
+    const unsubTracks = firebaseData.subscribeTracks(setTracks, handleAdminSubError);
 
     return () => {
       if (typeof unsubFrames === 'function') unsubFrames();
       if (typeof unsubArticles === 'function') unsubArticles();
       if (typeof unsubTeam === 'function') unsubTeam();
-      if (typeof unsubApps === 'function') unsubApps();
       if (typeof unsubTracks === 'function') unsubTracks();
     };
   }, [authLoading, session, isOpen, standalone, adminListenerEpoch]);
@@ -303,8 +300,7 @@ export default function AdminPortal({ isOpen = true, onClose, onShowToast, stand
     setIsRetryingSync(true);
     try {
       await firebaseData.forceSyncFromServer({
-        forceTokenRefresh: true,
-        includeApplications: true
+        forceTokenRefresh: true
       });
       setProtectedSyncError('');
       setProtectedSyncDiag(null);
@@ -315,7 +311,7 @@ export default function AdminPortal({ isOpen = true, onClose, onShowToast, stand
       setProtectedSyncError(err?.message || 'Could not reach Cloud Firestore. Please check connection or re-login.');
       setProtectedSyncDiag(
         err?.diagnostics || (await firebaseData.buildSafeAuthDiagnostics({
-          path: 'applications / events',
+          path: 'events / site_config/media_config',
           operation: 'forceSyncFromServer',
           error: err
         }))
@@ -324,6 +320,14 @@ export default function AdminPortal({ isOpen = true, onClose, onShowToast, stand
       setIsRetryingSync(false);
     }
   };
+
+  const handleDexQaPermissionError = useCallback((err) => {
+    const code = err?.code || 'permission-denied';
+    setProtectedSyncError(
+      `Firestore denied access to site_config/dex_qa (${code}: ${err?.message || 'Missing or insufficient permissions.'}).`
+    );
+    setProtectedSyncDiag(err?.diagnostics || null);
+  }, []);
 
   const isAdminDestructiveLocked = Boolean(
     authLoading || protectedSyncError || isDeletingItem || isDeletingFrame || isSeedingFactory
@@ -473,6 +477,10 @@ export default function AdminPortal({ isOpen = true, onClose, onShowToast, stand
 
     setIsPublishingFrame(true);
     try {
+      const normalizedCaption = normalizeFrameCaption({
+        captionEnabled: frameForm.captionEnabled,
+        caption: frameForm.caption
+      });
       const framePayload = {
         ...frameForm,
         overlayUrl: trimmedOverlay,
@@ -480,12 +488,14 @@ export default function AdminPortal({ isOpen = true, onClose, onShowToast, stand
         event: frameForm.event.trim() || 'FEU Diliman Event',
         badge: frameForm.badge.trim() || 'EVENT 2026',
         accentColor: frameForm.accentColor || '#8B5CF6',
-        photoWindow: normalizePhotoWindow(frameForm.photoWindow)
+        photoWindow: normalizePhotoWindow(frameForm.photoWindow),
+        captionEnabled: normalizedCaption.captionEnabled,
+        caption: normalizedCaption.caption
       };
 
       if (editingFrame) {
         await firebaseData.updateFrame(editingFrame.id, framePayload);
-        if (onShowToast) onShowToast('Frame & photo window updated!');
+        if (onShowToast) onShowToast('Frame, window & caption updated!');
       } else {
         await firebaseData.addFrame(framePayload);
         if (onShowToast) onShowToast('Event frame published to PFP Generator!');
@@ -506,7 +516,9 @@ export default function AdminPortal({ isOpen = true, onClose, onShowToast, stand
         overlayUrl: '',
         public_id: '',
         description: '',
-        photoWindow: { ...DEFAULT_PHOTO_WINDOW }
+        photoWindow: { ...DEFAULT_PHOTO_WINDOW },
+        captionEnabled: false,
+        caption: ''
       });
     } catch (err) {
       console.error('Publish frame error:', err);
@@ -738,19 +750,6 @@ export default function AdminPortal({ isOpen = true, onClose, onShowToast, stand
     });
   };
 
-  // applications (client deletion disabled by firestore.rules to preserve legacy archive)
-  const handleApproveApp = async (id) => {
-    cyberAudio.playClick();
-    await firebaseData.updateApplicationStatus(id, 'approved');
-    if (onShowToast) onShowToast('Application approved.');
-  };
-
-  const handleArchiveApp = async (id) => {
-    cyberAudio.playClick();
-    await firebaseData.updateApplicationStatus(id, 'archived');
-    if (onShowToast) onShowToast('Application archived.');
-  };
-
   // committee tracks
   const handleSaveTrack = async (e) => {
     e.preventDefault();
@@ -833,109 +832,110 @@ export default function AdminPortal({ isOpen = true, onClose, onShowToast, stand
   if (!standalone && !isOpen) return null;
 
   const panelContent = (
-    <div className={`glass-panel w-full flex flex-col rounded-3xl border border-white/15 overflow-hidden shadow-2xl ${standalone ? 'max-w-6xl min-h-[calc(100vh-3rem)] my-4 mx-auto' : 'max-w-5xl max-h-[92vh]'}`}>
+    <div className={`w-full flex flex-col ${standalone ? 'max-w-[1440px] mx-auto px-4 sm:px-6' : 'admin-modal admin-modal-card max-w-5xl max-h-[92vh] overflow-hidden'}`}>
 
-      {/* Header Bar */}
-      <div className="px-6 py-4 bg-white/[0.02] border-b border-white/10 flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-center gap-3">
-          <div className="w-10 h-10 flex items-center justify-center shrink-0">
+      {/* Frameless Top Header Bar */}
+      <header className={`${standalone ? 'py-3.5' : 'px-6 py-3.5 bg-[#110b1c]'} border-b border-white/[0.07] flex flex-wrap items-center justify-between gap-3`}>
+        <div className="flex items-center gap-3 min-w-0">
+          <div className="w-8 h-8 flex items-center justify-center shrink-0">
             <img
               src="/images/CODX.png"
               alt="CODX Logo"
-              className="w-full h-full object-contain filter drop-shadow-[0_2px_12px_rgba(255,215,0,0.35)]"
+              className="w-full h-full object-contain"
             />
           </div>
-          <div>
-            <div className="flex items-center gap-2">
-              <h1 id="admin-modal-title" className="font-['Space_Grotesk'] font-bold text-white text-base">
-                CODX ADMIN DASHBOARD
+          <div className="min-w-0">
+            <div className="flex items-center gap-2 min-w-0">
+              <h1 id="admin-modal-title" className="font-['Space_Grotesk'] font-semibold text-[#f3f1f7] text-[15px] tracking-tight truncate">
+                CODX Admin
               </h1>
-              <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-[#FF7A00]/15 text-[#FFD700] border border-[#FFD700]/30 font-semibold">
-                FEU DILIMAN
+              <span className="text-[11px] px-1.5 py-0.5 rounded-md bg-white/[0.04] text-[#d9b85b] border border-white/[0.08] font-medium shrink-0">
+                FEU Diliman
               </span>
             </div>
-            <div className="text-[11px] font-mono text-slate-400">
+            <div className="text-xs text-[#766e88] truncate">
               {authLoading
-                ? 'Checking Officer Session...'
+                ? 'Checking officer session...'
                 : session
-                  ? `Signed in as: ${session.username} (${session.email})`
-                  : 'Officer Authentication Required'}
+                  ? session.email
+                  : 'Officer authentication required'}
             </div>
           </div>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-2 shrink-0">
           {standalone && (
             <a
               href="/"
-              className="min-h-[38px] px-3.5 py-1.5 rounded-xl bg-white/[0.04] hover:bg-white/[0.09] border border-white/10 text-slate-300 hover:text-white text-xs font-mono flex items-center gap-1.5 transition-colors"
+              className="h-8 px-3 rounded-lg bg-white/[0.03] hover:bg-white/[0.07] border border-white/[0.08] text-[#a8a0b8] hover:text-[#f3f1f7] text-xs font-medium flex items-center gap-1.5 transition-colors whitespace-nowrap"
             >
-              <ArrowLeft className="w-3.5 h-3.5 text-[#FFD700]" aria-hidden="true" />
-              <span>CODX Site</span>
+              <ArrowLeft className="w-3.5 h-3.5 text-[#a8a0b8]" aria-hidden="true" />
+              <span>View site</span>
             </a>
           )}
           {session && (
             <button
+              type="button"
               onClick={handleLogout}
-              className="min-h-[38px] px-4 py-1.5 rounded-xl bg-rose-500/15 border border-rose-500/30 text-rose-300 hover:text-white text-xs font-mono hover:bg-rose-500/25 transition-colors cursor-pointer"
+              className="h-8 px-3 rounded-lg bg-transparent hover:bg-white/[0.06] border border-white/[0.08] text-[#a8a0b8] hover:text-[#f3f1f7] text-xs font-medium transition-colors cursor-pointer whitespace-nowrap"
             >
-              LOGOUT
+              Sign out
             </button>
           )}
           {!standalone && onClose && (
             <button
               onClick={onClose}
               aria-label="Close Admin Portal"
-              className="w-10 h-10 rounded-full bg-white/[0.04] border border-white/10 text-slate-400 hover:text-white flex items-center justify-center transition-colors cursor-pointer"
+              className="w-8 h-8 rounded-lg bg-white/[0.03] border border-white/[0.08] text-[#a8a0b8] hover:text-[#f3f1f7] flex items-center justify-center transition-colors cursor-pointer"
             >
               <X className="w-4 h-4" aria-hidden="true" />
             </button>
           )}
         </div>
-      </div>
+      </header>
 
-      {/* Modal Body */}
-      <div className="flex-1 overflow-y-auto p-6">
+      {/* Body Area */}
+      <div className={`${standalone ? 'py-4 sm:py-5' : 'p-5 sm:p-6 overflow-y-auto'} flex-1 min-w-0`}>
         {authLoading ? (
-          <div className="max-w-md mx-auto py-16 text-center space-y-3">
-            <Loader2 className="w-8 h-8 mx-auto text-[#FFD700] animate-spin" aria-hidden="true" />
-            <div className="text-xs font-mono text-slate-300">
+          <div className="max-w-sm mx-auto py-20 text-center space-y-3">
+            <Loader2 className="w-6 h-6 mx-auto text-[#d9b85b] animate-spin" aria-hidden="true" />
+            <div className="text-xs text-[#a8a0b8]">
               Verifying Firebase Auth officer session...
             </div>
           </div>
         ) : !session ? (
-          /* Secure Admin Login Screen */
-          <div className="max-w-md mx-auto py-10 text-center">
-            <div className="w-14 h-14 mx-auto mb-4 rounded-2xl bg-[#120726]/80 border border-[#FFD700]/30 flex items-center justify-center text-[#FFD700] shadow-[0_0_20px_rgba(255,215,0,0.25)]">
-              <Lock className="w-6 h-6 text-[#FFD700]" aria-hidden="true" />
+          /* Restrained Login Screen */
+          <div className="max-w-[380px] mx-auto my-10 sm:my-16 p-6 sm:p-7 rounded-xl bg-[#110b1c] border border-white/[0.08] text-center">
+            <div className="w-10 h-10 mx-auto mb-4 rounded-lg bg-white/[0.04] border border-white/[0.08] flex items-center justify-center text-[#d9b85b]">
+              <Lock className="w-4 h-4" aria-hidden="true" />
             </div>
-            <h4 className="text-xl font-bold font-['Space_Grotesk'] text-white mb-2">
-              CODX OFFICER PORTAL
-            </h4>
-            <p className="text-xs text-slate-300 font-mono mb-6">
-              Sign in with your administrator credentials to manage officers, committees, frames, and applications.
+            <h2 className="text-lg font-semibold font-['Space_Grotesk'] text-[#f3f1f7] mb-1.5">
+              Officer sign in
+            </h2>
+            <p className="text-xs text-[#a8a0b8] mb-6 leading-relaxed">
+              Sign in with your administrator credentials to manage events, check-ins, members, frames, and committees.
             </p>
 
             {authMismatchEmail && (
-              <div className="mb-4 p-3.5 rounded-xl bg-amber-500/15 border border-amber-400/40 text-amber-200 text-xs font-mono space-y-2 text-left" role="alert">
+              <div className="mb-4 p-3 rounded-lg bg-amber-500/[0.08] border border-amber-400/25 text-amber-200 text-xs space-y-2 text-left" role="alert">
                 <div className="flex items-start gap-2">
-                  <AlertCircle className="w-4 h-4 text-[#FFD700] shrink-0 mt-0.5" aria-hidden="true" />
+                  <AlertCircle className="w-4 h-4 text-[#d9b85b] shrink-0 mt-0.5" aria-hidden="true" />
                   <span>
-                    Currently signed in as <strong>{authMismatchEmail}</strong>, which does not match the Firestore admin rule (<code>codxadmin@codx-fb513.web.app</code>). Sign out and log in with <code>CODXADMIN</code>.
+                    Currently signed in as <strong>{authMismatchEmail}</strong>, which does not match the Firestore admin rule (<code className="admin-mono">codxadmin@codx-fb513.web.app</code>). Sign out and log in with <code className="admin-mono">CODXADMIN</code>.
                   </span>
                 </div>
                 <button
                   type="button"
                   onClick={handleLogout}
-                  className="px-3 py-1.5 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 border border-amber-400/40 text-white font-bold cursor-pointer"
+                  className="h-8 px-3 rounded-lg bg-white/[0.06] hover:bg-white/[0.1] border border-white/[0.1] text-[#f3f1f7] font-medium cursor-pointer"
                 >
-                  Sign Out ({authMismatchEmail})
+                  Sign out ({authMismatchEmail})
                 </button>
               </div>
             )}
 
             {loginError && (
-              <div className="mb-4 p-3 rounded-xl bg-rose-500/15 border border-rose-500/30 text-rose-300 text-xs font-mono flex items-center gap-2 text-left" role="alert">
+              <div className="mb-4 p-3 rounded-lg bg-rose-500/[0.08] border border-rose-500/25 text-rose-300 text-xs flex items-center gap-2 text-left" role="alert">
                 <AlertCircle className="w-4 h-4 shrink-0" aria-hidden="true" />
                 <span>{loginError}</span>
               </div>
@@ -943,8 +943,8 @@ export default function AdminPortal({ isOpen = true, onClose, onShowToast, stand
 
             <form onSubmit={handleLogin} className="space-y-4 text-left">
               <div>
-                <label htmlFor="admin-username" className="text-xs font-mono text-slate-300 block mb-1 font-medium">
-                  ADMIN USERNAME
+                <label htmlFor="admin-username" className="text-xs font-medium text-[#a8a0b8] block mb-1.5">
+                  Admin username
                 </label>
                 <input
                   id="admin-username"
@@ -954,12 +954,12 @@ export default function AdminPortal({ isOpen = true, onClose, onShowToast, stand
                   value={username}
                   onChange={(e) => setUsername(e.target.value)}
                   placeholder="Enter admin username"
-                  className="glass-input w-full px-3.5 py-2.5 rounded-xl text-xs font-mono min-h-[44px]"
+                  className="glass-input w-full px-3 py-2 h-10"
                 />
               </div>
               <div>
-                <label htmlFor="admin-password" className="text-xs font-mono text-slate-300 block mb-1 font-medium">
-                  PASSWORD
+                <label htmlFor="admin-password" className="text-xs font-medium text-[#a8a0b8] block mb-1.5">
+                  Password
                 </label>
                 <div className="relative">
                   <input
@@ -970,13 +970,13 @@ export default function AdminPortal({ isOpen = true, onClose, onShowToast, stand
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
                     placeholder="Enter password"
-                    className="glass-input w-full pl-3.5 pr-11 py-2.5 rounded-xl text-xs font-mono min-h-[44px]"
+                    className="glass-input w-full pl-3 pr-10 py-2 h-10"
                   />
                   <button
                     type="button"
                     onClick={() => setShowPassword((prev) => !prev)}
                     aria-label={showPassword ? 'Hide password' : 'Show password'}
-                    className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1.5 text-slate-400 hover:text-white transition-colors cursor-pointer"
+                    className="absolute right-2 top-1/2 -translate-y-1/2 p-1.5 text-[#766e88] hover:text-[#f3f1f7] transition-colors cursor-pointer"
                   >
                     {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
                   </button>
@@ -985,26 +985,26 @@ export default function AdminPortal({ isOpen = true, onClose, onShowToast, stand
 
               <button
                 type="submit"
-                className="w-full min-h-[46px] py-2.5 rounded-xl btn-primary-purple font-mono text-xs font-bold transition-all active:scale-[0.98] cursor-pointer"
+                className="w-full h-10 rounded-lg btn-primary-purple text-sm font-medium transition-colors cursor-pointer"
               >
-                SIGN IN
+                Sign in
               </button>
             </form>
           </div>
         ) : (
           /* Logged In Admin Dashboard */
-          <div>
+          <div className="min-w-0">
             {protectedSyncError && (
               <div
                 role="alert"
-                className="mb-5 p-4 rounded-2xl bg-rose-500/15 border border-rose-500/40 text-rose-100 text-xs font-mono space-y-3"
+                className="mb-4 p-3.5 rounded-lg bg-rose-500/[0.08] border border-rose-500/25 text-rose-100 text-xs space-y-2.5"
               >
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                   <div className="flex items-start gap-2.5 min-w-0">
                     <AlertCircle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" aria-hidden="true" />
-                    <div className="space-y-1 min-w-0">
-                      <div className="font-bold text-rose-200">OFFICER PERMISSION / AUTH MISMATCH</div>
-                      <div className="break-words text-rose-200/90">{protectedSyncError}</div>
+                    <div className="space-y-0.5 min-w-0">
+                      <div className="font-semibold text-rose-200">Officer permission / auth mismatch</div>
+                      <div className="break-words text-rose-200/85">{protectedSyncError}</div>
                     </div>
                   </div>
                   <div className="flex flex-wrap items-center gap-2 shrink-0">
@@ -1013,16 +1013,16 @@ export default function AdminPortal({ isOpen = true, onClose, onShowToast, stand
                         type="button"
                         aria-expanded={showProtectedDiag}
                         onClick={() => setShowProtectedDiag((prev) => !prev)}
-                        className="min-h-[36px] px-3 py-1.5 rounded-xl bg-black/35 hover:bg-black/55 border border-white/15 text-slate-200 font-bold cursor-pointer"
+                        className="h-8 px-2.5 rounded-lg bg-white/[0.04] hover:bg-white/[0.08] border border-white/[0.1] text-[#f3f1f7] font-medium cursor-pointer"
                       >
-                        {showProtectedDiag ? 'Hide Diagnostics' : 'Diagnostics'}
+                        {showProtectedDiag ? 'Hide diagnostics' : 'Diagnostics'}
                       </button>
                     )}
                     <button
                       type="button"
                       disabled={isRetryingSync}
                       onClick={handleRetryProtectedSync}
-                      className="min-h-[36px] px-3 py-1.5 rounded-xl bg-white/10 hover:bg-white/20 text-white font-bold flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                      className="h-8 px-2.5 rounded-lg bg-white/[0.06] hover:bg-white/[0.1] border border-white/[0.1] text-[#f3f1f7] font-medium flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
                     >
                       <RefreshCw className={`w-3.5 h-3.5 ${isRetryingSync ? 'animate-spin' : ''}`} aria-hidden="true" />
                       <span>{isRetryingSync ? 'Syncing...' : 'Retry Sync'}</span>
@@ -1030,7 +1030,7 @@ export default function AdminPortal({ isOpen = true, onClose, onShowToast, stand
                     <button
                       type="button"
                       onClick={handleLogout}
-                      className="min-h-[36px] px-3 py-1.5 rounded-xl bg-rose-500/30 hover:bg-rose-500/45 border border-rose-400/50 text-white font-bold cursor-pointer"
+                      className="h-8 px-2.5 rounded-lg bg-rose-500/20 hover:bg-rose-500/30 border border-rose-400/35 text-rose-100 font-medium cursor-pointer"
                     >
                       Sign Out &amp; Re-Login
                     </button>
@@ -1038,93 +1038,105 @@ export default function AdminPortal({ isOpen = true, onClose, onShowToast, stand
                 </div>
 
                 {showProtectedDiag && protectedSyncDiag && (
-                  <div className="p-3 rounded-xl bg-black/55 border border-white/10 text-[11px] text-slate-200 space-y-1 break-all">
-                    <div><span className="text-slate-400">Failing Path &amp; Op:</span> <span className="text-[#FFD700]">{protectedSyncDiag.path} ({protectedSyncDiag.operation})</span></div>
-                    <div><span className="text-slate-400">Error Code &amp; Message:</span> <span className="text-rose-200">{protectedSyncDiag.code}: {protectedSyncDiag.message}</span></div>
-                    <div><span className="text-slate-400">Auth UID:</span> <span>{protectedSyncDiag.uid}</span></div>
-                    <div><span className="text-slate-400">Token Claim Email:</span> <span>{protectedSyncDiag.claimEmail}</span></div>
-                    <div><span className="text-slate-400">Token email_verified:</span> <span>{String(protectedSyncDiag.emailVerified)}</span></div>
-                    <div><span className="text-slate-400">Firebase Project ID:</span> <span>{protectedSyncDiag.projectId}</span></div>
+                  <div className="p-3 rounded-lg bg-black/45 border border-white/[0.08] text-[11px] admin-mono text-[#e8e4f0] space-y-1 break-all">
+                    <div><span className="text-[#766e88]">Failing Path &amp; Op:</span> <span className="text-[#d9b85b]">{protectedSyncDiag.path} ({protectedSyncDiag.operation})</span></div>
+                    <div><span className="text-[#766e88]">Error Code &amp; Message:</span> <span className="text-rose-200">{protectedSyncDiag.code}: {protectedSyncDiag.message}</span></div>
+                    <div><span className="text-[#766e88]">Auth UID:</span> <span>{protectedSyncDiag.uid}</span></div>
+                    <div><span className="text-[#766e88]">Token Claim Email:</span> <span>{protectedSyncDiag.claimEmail}</span></div>
+                    <div><span className="text-[#766e88]">Token email_verified:</span> <span>{String(protectedSyncDiag.emailVerified)}</span></div>
+                    <div><span className="text-[#766e88]">Firebase Project ID:</span> <span>{protectedSyncDiag.projectId}</span></div>
                   </div>
                 )}
               </div>
             )}
 
-            {/* Navigation Tabs (Accessible, min 44px tap target) */}
-            <div className="flex flex-wrap items-center justify-between gap-2 pb-4 mb-6 border-b border-white/10">
-              <div className="flex flex-wrap items-center gap-2">
-                <button
-                  onClick={() => { cyberAudio.playClick(); setActiveTab('event-checkin'); }}
-                  className={`min-h-[44px] px-4 py-2 rounded-xl text-xs font-mono transition-all flex items-center gap-2 cursor-pointer ${activeTab === 'event-checkin'
-                    ? 'bg-[#6D28D9] text-white font-bold shadow-[0_0_15px_rgba(109,40,217,0.4)]'
-                    : 'bg-white/[0.03] text-slate-300 hover:text-white border border-white/10'
-                    }`}
-                >
-                  <QrCode className="w-4 h-4 text-[#FFD700]" aria-hidden="true" />
-                  <span>Event Check-In</span>
-                </button>
+            {/* Single-Row Underline Navigation Tab Strip (all 6 tabs on one line on desktop) */}
+            <nav
+              aria-label="Admin sections"
+              className="flex flex-nowrap items-center gap-1 overflow-x-auto admin-no-scrollbar border-b border-white/[0.07] mb-5 -mx-1 px-1"
+            >
+              <button
+                type="button"
+                onClick={() => { cyberAudio.playClick(); setActiveTab('event-checkin'); }}
+                className={`relative h-10 px-3 text-[13px] font-medium whitespace-nowrap shrink-0 transition-colors flex items-center gap-2 cursor-pointer border-b-2 -mb-px ${
+                  activeTab === 'event-checkin'
+                    ? 'border-violet-400 text-[#f3f1f7]'
+                    : 'border-transparent text-[#a8a0b8] hover:text-[#f3f1f7]'
+                }`}
+              >
+                <QrCode className="w-3.5 h-3.5 shrink-0 opacity-80" aria-hidden="true" />
+                <span>Event Check-In</span>
+              </button>
 
-                <button
-                  onClick={() => { cyberAudio.playClick(); setActiveTab('articles'); }}
-                  className={`min-h-[44px] px-4 py-2 rounded-xl text-xs font-mono transition-all flex items-center gap-2 cursor-pointer ${activeTab === 'articles'
-                    ? 'bg-[#6D28D9] text-white font-bold shadow-[0_0_15px_rgba(109,40,217,0.4)]'
-                    : 'bg-white/[0.03] text-slate-300 hover:text-white border border-white/10'
-                    }`}
-                >
-                  <FileText className="w-4 h-4" aria-hidden="true" />
-                  <span>Articles & Events ({articles.length})</span>
-                </button>
+              <button
+                type="button"
+                onClick={() => { cyberAudio.playClick(); setActiveTab('articles'); }}
+                className={`relative h-10 px-3 text-[13px] font-medium whitespace-nowrap shrink-0 transition-colors flex items-center gap-2 cursor-pointer border-b-2 -mb-px ${
+                  activeTab === 'articles'
+                    ? 'border-violet-400 text-[#f3f1f7]'
+                    : 'border-transparent text-[#a8a0b8] hover:text-[#f3f1f7]'
+                }`}
+              >
+                <FileText className="w-3.5 h-3.5 shrink-0 opacity-80" aria-hidden="true" />
+                <span>Articles &amp; Events</span>
+                <span className="text-[11px] admin-mono text-[#766e88]">{articles.length}</span>
+              </button>
 
-                <button
-                  onClick={() => { cyberAudio.playClick(); setActiveTab('team'); }}
-                  className={`min-h-[44px] px-4 py-2 rounded-xl text-xs font-mono transition-all flex items-center gap-2 cursor-pointer ${activeTab === 'team'
-                    ? 'bg-[#6D28D9] text-white font-bold shadow-[0_0_15px_rgba(109,40,217,0.4)]'
-                    : 'bg-white/[0.03] text-slate-300 hover:text-white border border-white/10'
-                    }`}
-                >
-                  <Users className="w-4 h-4" aria-hidden="true" />
-                  <span>Members &amp; Officers ({team.length})</span>
-                </button>
+              <button
+                type="button"
+                onClick={() => { cyberAudio.playClick(); setActiveTab('team'); }}
+                className={`relative h-10 px-3 text-[13px] font-medium whitespace-nowrap shrink-0 transition-colors flex items-center gap-2 cursor-pointer border-b-2 -mb-px ${
+                  activeTab === 'team'
+                    ? 'border-violet-400 text-[#f3f1f7]'
+                    : 'border-transparent text-[#a8a0b8] hover:text-[#f3f1f7]'
+                }`}
+              >
+                <Users className="w-3.5 h-3.5 shrink-0 opacity-80" aria-hidden="true" />
+                <span>Members</span>
+                <span className="text-[11px] admin-mono text-[#766e88]">{team.length}</span>
+              </button>
 
-                <button
-                  onClick={() => { cyberAudio.playClick(); setActiveTab('frames'); }}
-                  className={`min-h-[44px] px-4 py-2 rounded-xl text-xs font-mono transition-all flex items-center gap-2 cursor-pointer ${activeTab === 'frames'
-                    ? 'bg-[#6D28D9] text-white font-bold shadow-[0_0_15px_rgba(109,40,217,0.4)]'
-                    : 'bg-white/[0.03] text-slate-300 hover:text-white border border-white/10'
-                    }`}
-                >
-                  <Layers className="w-4 h-4" aria-hidden="true" />
-                  <span>Event Frames ({frames.length})</span>
-                </button>
+              <button
+                type="button"
+                onClick={() => { cyberAudio.playClick(); setActiveTab('frames'); }}
+                className={`relative h-10 px-3 text-[13px] font-medium whitespace-nowrap shrink-0 transition-colors flex items-center gap-2 cursor-pointer border-b-2 -mb-px ${
+                  activeTab === 'frames'
+                    ? 'border-violet-400 text-[#f3f1f7]'
+                    : 'border-transparent text-[#a8a0b8] hover:text-[#f3f1f7]'
+                }`}
+              >
+                <Layers className="w-3.5 h-3.5 shrink-0 opacity-80" aria-hidden="true" />
+                <span>Frames</span>
+                <span className="text-[11px] admin-mono text-[#766e88]">{frames.length}</span>
+              </button>
 
-                <button
-                  onClick={() => { cyberAudio.playClick(); setActiveTab('applications'); }}
-                  className={`min-h-[44px] px-4 py-2 rounded-xl text-xs font-mono transition-all flex items-center gap-2 cursor-pointer ${activeTab === 'applications'
-                    ? 'bg-[#6D28D9] text-white font-bold shadow-[0_0_15px_rgba(109,40,217,0.4)]'
-                    : 'bg-white/[0.03] text-slate-300 hover:text-white border border-white/10'
-                    }`}
-                >
-                  <Inbox className="w-4 h-4 text-[#FFD700]" aria-hidden="true" />
-                  <span>Applications ({applications.length})</span>
-                  {applications.filter(a => a.status === 'pending').length > 0 && (
-                    <span className="px-1.5 py-0.5 rounded-full bg-[#FFD700] text-black font-bold text-[10px] leading-none">
-                      {applications.filter(a => a.status === 'pending').length}
-                    </span>
-                  )}
-                </button>
+              <button
+                type="button"
+                onClick={() => { cyberAudio.playClick(); setActiveTab('dex-qa'); }}
+                className={`relative h-10 px-3 text-[13px] font-medium whitespace-nowrap shrink-0 transition-colors flex items-center gap-2 cursor-pointer border-b-2 -mb-px ${
+                  activeTab === 'dex-qa'
+                    ? 'border-violet-400 text-[#f3f1f7]'
+                    : 'border-transparent text-[#a8a0b8] hover:text-[#f3f1f7]'
+                }`}
+              >
+                <MessageCircle className="w-3.5 h-3.5 shrink-0 opacity-80" aria-hidden="true" />
+                <span>Dex Q&amp;A</span>
+              </button>
 
-                <button
-                  onClick={() => { cyberAudio.playClick(); setActiveTab('tracks'); }}
-                  className={`min-h-[44px] px-4 py-2 rounded-xl text-xs font-mono transition-all flex items-center gap-2 cursor-pointer ${activeTab === 'tracks'
-                    ? 'bg-[#6D28D9] text-white font-bold shadow-[0_0_15px_rgba(109,40,217,0.4)]'
-                    : 'bg-white/[0.03] text-slate-300 hover:text-white border border-white/10'
-                    }`}
-                >
-                  <Database className="w-4 h-4" aria-hidden="true" />
-                  <span>Committees & Tracks ({tracks.length})</span>
-                </button>
-              </div>
-            </div>
+              <button
+                type="button"
+                onClick={() => { cyberAudio.playClick(); setActiveTab('tracks'); }}
+                className={`relative h-10 px-3 text-[13px] font-medium whitespace-nowrap shrink-0 transition-colors flex items-center gap-2 cursor-pointer border-b-2 -mb-px ${
+                  activeTab === 'tracks'
+                    ? 'border-violet-400 text-[#f3f1f7]'
+                    : 'border-transparent text-[#a8a0b8] hover:text-[#f3f1f7]'
+                }`}
+              >
+                <Database className="w-3.5 h-3.5 shrink-0 opacity-80" aria-hidden="true" />
+                <span>Committees</span>
+                <span className="text-[11px] admin-mono text-[#766e88]">{tracks.length}</span>
+              </button>
+            </nav>
 
             {/* TAB 0: EVENT CHECK-IN & QR SCANNER */}
             {activeTab === 'event-checkin' && (
@@ -1299,7 +1311,9 @@ export default function AdminPortal({ isOpen = true, onClose, onShowToast, stand
                               overlayUrl: '',
                               public_id: '',
                               description: '',
-                              photoWindow: { ...DEFAULT_PHOTO_WINDOW }
+                              photoWindow: { ...DEFAULT_PHOTO_WINDOW },
+                              captionEnabled: false,
+                              caption: ''
                             });
                           }}
                           className="text-[11px] font-mono text-amber-300 hover:underline cursor-pointer"
@@ -1502,9 +1516,76 @@ export default function AdminPortal({ isOpen = true, onClose, onShowToast, stand
                         accentColor={frameForm.accentColor}
                       />
 
+                      {/* Social Caption (Optional) */}
+                      <div className="p-3.5 rounded-2xl bg-white/[0.03] border border-white/10 space-y-2.5">
+                        <div className="flex items-center justify-between gap-2">
+                          <label
+                            htmlFor="frame-caption-toggle"
+                            className="flex items-center gap-2 text-xs font-mono text-white cursor-pointer select-none"
+                          >
+                            <input
+                              id="frame-caption-toggle"
+                              type="checkbox"
+                              checked={Boolean(frameForm.captionEnabled)}
+                              onChange={(e) =>
+                                setFrameForm((prev) => ({
+                                  ...prev,
+                                  captionEnabled: e.target.checked
+                                }))
+                              }
+                              className="w-4 h-4 accent-[#FFD700] rounded cursor-pointer shrink-0"
+                            />
+                            <span className="font-bold">Social Caption (Optional)</span>
+                          </label>
+                          <span className={`text-[10px] px-2 py-0.5 rounded-full font-bold border ${
+                            frameForm.captionEnabled
+                              ? 'bg-[#FFD700]/15 border-[#FFD700]/45 text-[#FFD700]'
+                              : 'bg-white/[0.04] border-white/10 text-slate-400'
+                          }`}>
+                            {frameForm.captionEnabled ? 'ON' : 'OFF'}
+                          </span>
+                        </div>
+
+                        <p className="text-[10px] text-slate-400 leading-snug">
+                          Include copyable caption for this frame. Visible to students under this frame only when toggled ON and not empty.
+                        </p>
+
+                        {frameForm.captionEnabled && (
+                          <div className="space-y-1.5 pt-1">
+                            <textarea
+                              id="frame-caption-text"
+                              rows={4}
+                              maxLength={MAX_FRAME_CAPTION_LENGTH}
+                              value={frameForm.caption || ''}
+                              onChange={(e) =>
+                                setFrameForm((prev) => ({
+                                  ...prev,
+                                  caption: e.target.value
+                                }))
+                              }
+                              placeholder={'Ready for CODX events! 🎉\n#CODX #FEUDiliman'}
+                              aria-label="Optional copyable social caption for this frame"
+                              className="glass-input w-full px-3 py-2 rounded-xl text-[11px] font-sans leading-relaxed resize-y min-h-[88px]"
+                            />
+                            <div className="flex items-center justify-between gap-2 text-[10px] font-mono">
+                              <span className="text-slate-400 tabular-nums">
+                                {(frameForm.caption || '').length} / {MAX_FRAME_CAPTION_LENGTH}
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => setFrameForm((prev) => ({ ...prev, caption: '' }))}
+                                className="text-amber-300 hover:text-white underline cursor-pointer"
+                              >
+                                Clear
+                              </button>
+                            </div>
+                          </div>
+                        )}
+                      </div>
+
                       <button
                         type="submit"
-                        disabled={isPublishingFrame || isUploadingFrame}
+                        disabled={isPublishingFrame || isUploadingFrame || authLoading || Boolean(protectedSyncError)}
                         className="w-full min-h-[44px] py-3 rounded-xl btn-primary-purple font-mono text-xs font-bold tracking-wider transition-all mt-2 active:scale-[0.98] cursor-pointer disabled:opacity-50"
                       >
                         {isUploadingFrame
@@ -1550,7 +1631,14 @@ export default function AdminPortal({ isOpen = true, onClose, onShowToast, stand
                               )}
                             </div>
                             <div className="min-w-0 flex-1">
-                              <div className="text-xs font-bold text-white font-mono truncate">{f.title}</div>
+                              <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+                                <span className="text-xs font-bold text-white font-mono truncate">{f.title}</span>
+                                {getActiveFrameCaption(f) && (
+                                  <span className="text-[9px] font-mono font-bold px-1.5 py-0.5 rounded-full bg-[#FFD700]/15 border border-[#FFD700]/45 text-[#FFD700] shrink-0">
+                                    CAPTION ON
+                                  </span>
+                                )}
+                              </div>
                               <div className="text-[11px] font-mono text-slate-400 truncate">
                                 {f.event} • <span className="text-purple-300 font-semibold">{f.badge}</span>
                               </div>
@@ -1579,7 +1667,9 @@ export default function AdminPortal({ isOpen = true, onClose, onShowToast, stand
                                   description: f.description || '',
                                   photoWindow: f.photoWindow
                                     ? normalizePhotoWindow(f.photoWindow)
-                                    : { ...DEFAULT_PHOTO_WINDOW, shape: 'circle', bgColor: '#050508' }
+                                    : { ...DEFAULT_PHOTO_WINDOW, shape: 'circle', bgColor: '#050508' },
+                                  captionEnabled: Boolean(f.captionEnabled),
+                                  caption: typeof f.caption === 'string' ? f.caption : ''
                                 });
                               }}
                               aria-label={`Edit ${f.title} frame`}
@@ -2285,165 +2375,22 @@ export default function AdminPortal({ isOpen = true, onClose, onShowToast, stand
   )
 }
 
-{/* TAB 4: MEMBERSHIP APPLICATIONS TAB */ }
+{/* TAB 4: DEX Q&A EDITOR */ }
 {
-  activeTab === 'applications' && (
-    <div className="space-y-6">
-      <div className="p-3.5 rounded-2xl bg-amber-500/10 border border-amber-400/35 text-xs font-mono text-amber-200 flex items-start gap-2.5">
-        <Archive className="w-4 h-4 text-[#FFD700] shrink-0 mt-0.5" aria-hidden="true" />
-        <span>
-          <strong className="text-[#FFD700]">Legacy Archive:</strong> New membership &amp; officership applications now go directly to Google Forms. Existing Firestore records remain viewable and archivable here; client deletion is disabled by Firestore rules (<code>allow delete: if false</code>) to protect archive history.
-        </span>
-      </div>
-
-      {/* Header & Filter Controls */}
-      <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 p-4 rounded-2xl bg-white/[0.02] border border-white/10">
-        <div className="flex flex-wrap items-center gap-2">
-          {[
-            { id: 'all', label: 'ALL', count: applications.length },
-            { id: 'pending', label: 'PENDING', count: applications.filter(a => a.status === 'pending').length },
-            { id: 'approved', label: 'APPROVED', count: applications.filter(a => a.status === 'approved').length },
-            { id: 'archived', label: 'ARCHIVED', count: applications.filter(a => a.status === 'archived').length }
-          ].map((f) => (
-            <button
-              key={f.id}
-              onClick={() => { cyberAudio.playClick(); setAppFilter(f.id); }}
-              className={`px-3 py-1.5 rounded-xl text-xs font-mono transition-all flex items-center gap-1.5 cursor-pointer ${appFilter === f.id
-                ? 'bg-[#FFD700] text-black font-bold shadow-[0_0_15px_rgba(255,215,0,0.3)]'
-                : 'bg-white/[0.04] text-slate-300 hover:text-white border border-white/10'
-                }`}
-            >
-              <span>{f.label}</span>
-              <span className={`text-[10px] px-1.5 py-0.2 rounded-full ${appFilter === f.id ? 'bg-black text-[#FFD700]' : 'bg-white/10 text-slate-300'}`}>
-                {f.count}
-              </span>
-            </button>
-          ))}
+  activeTab === 'dex-qa' && (
+    <Suspense
+      fallback={
+        <div className="p-8 rounded-xl bg-[#110b1c] border border-white/[0.07] text-center text-xs text-[#766e88]">
+          Loading Dex Q&amp;A editor...
         </div>
-
-        <div className="relative w-full sm:w-64">
-          <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-          <input
-            type="text"
-            value={appSearch}
-            onChange={(e) => setAppSearch(e.target.value)}
-            placeholder="Search name, email, track..."
-            className="glass-input w-full pl-9 pr-3 py-1.5 rounded-xl text-xs font-mono"
-          />
-        </div>
-      </div>
-
-      {/* Applications List */}
-      <div className="space-y-3 max-h-[600px] overflow-y-auto pr-1">
-        {applications
-          .filter((app) => {
-            if (appFilter !== 'all' && app.status !== appFilter) return false;
-            if (appSearch.trim()) {
-              const query = appSearch.toLowerCase();
-              const matchName = app.fullName?.toLowerCase().includes(query);
-              const matchEmail = app.email?.toLowerCase().includes(query);
-              const matchNickname = app.nickname?.toLowerCase().includes(query) || app.discord?.toLowerCase().includes(query);
-              const matchTrack = app.track?.toLowerCase().includes(query);
-              return matchName || matchEmail || matchNickname || matchTrack;
-            }
-            return true;
-          })
-          .map((app) => {
-            const isApproved = app.status === 'approved';
-            const isArchived = app.status === 'archived';
-
-            return (
-              <div
-                key={app.id}
-                className="glass-panel p-5 rounded-2xl border border-white/10 space-y-3.5 transition-all hover:border-white/20"
-              >
-                <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-2 border-b border-white/[0.06] pb-3">
-                  <div className="flex items-center gap-2.5">
-                    <span className="font-mono font-bold text-white text-sm">
-                      {app.fullName || 'Applicant'}
-                    </span>
-                    {app.year && (
-                      <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-purple-500/15 border border-purple-500/30 text-purple-300">
-                        {app.year}
-                      </span>
-                    )}
-                  </div>
-
-                  <div className="flex items-center gap-2">
-                    <span className={`text-[10px] font-mono px-2.5 py-0.5 rounded-full font-bold uppercase ${isApproved
-                      ? 'bg-emerald-500/15 border border-emerald-500/40 text-emerald-400'
-                      : isArchived
-                        ? 'bg-slate-500/15 border border-slate-500/40 text-slate-400'
-                        : 'bg-[#FFD700]/15 border border-[#FFD700]/40 text-[#FFD700]'
-                      }`}>
-                      {app.status || 'PENDING'}
-                    </span>
-                    <span className="text-[10px] font-mono text-slate-500">
-                      {app?.createdAt && !Number.isNaN(new Date(app.createdAt).getTime())
-                        ? new Date(app.createdAt).toLocaleDateString()
-                        : 'Recent'}
-                    </span>
-                  </div>
-                </div>
-
-                {/* Details Grid */}
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs font-mono">
-                  <div className="p-2.5 rounded-xl bg-white/[0.02] border border-white/5 flex items-center gap-2">
-                    <Mail className="w-3.5 h-3.5 text-[#FFD700] shrink-0" />
-                    <span className="text-slate-300 truncate" title={app.email}>{app.email}</span>
-                  </div>
-                  <div className="p-2.5 rounded-xl bg-white/[0.02] border border-white/5 flex items-center gap-2">
-                    <MessageSquare className="w-3.5 h-3.5 text-purple-400 shrink-0" />
-                    <span className="text-slate-300 truncate" title={app.nickname || app.discord}>{app.nickname || app.discord || 'No Nickname'}</span>
-                  </div>
-                  <div className="p-2.5 rounded-xl bg-white/[0.02] border border-white/5 flex items-center gap-2">
-                    <Layers className="w-3.5 h-3.5 text-[#FF7A00] shrink-0" />
-                    <span className="text-slate-300 truncate" title={app.track}>{app.track}</span>
-                  </div>
-                </div>
-
-                {/* Reason for joining */}
-                {app.interest && (
-                  <div className="p-3 rounded-xl bg-[#080312] border border-white/10 text-xs font-mono space-y-1">
-                    <div className="text-[10px] text-[#FFD700] font-bold">REASON FOR JOINING CODX:</div>
-                    <p className="text-slate-300 font-sans font-light leading-relaxed">
-                      "{app.interest}"
-                    </p>
-                  </div>
-                )}
-
-                {/* Actions */}
-                <div className="flex items-center justify-end gap-2 pt-2 border-t border-white/[0.04]">
-                  {!isApproved && (
-                    <button
-                      onClick={() => handleApproveApp(app.id)}
-                      className="px-3 py-1.5 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/30 text-emerald-300 text-xs font-mono flex items-center gap-1.5 transition-all cursor-pointer"
-                    >
-                      <UserCheck className="w-3.5 h-3.5" />
-                      <span>APPROVE</span>
-                    </button>
-                  )}
-                  {!isArchived && (
-                    <button
-                      onClick={() => handleArchiveApp(app.id)}
-                      className="px-3 py-1.5 rounded-xl bg-white/[0.04] hover:bg-white/[0.08] border border-white/10 text-slate-300 text-xs font-mono flex items-center gap-1.5 transition-all cursor-pointer"
-                    >
-                      <Archive className="w-3.5 h-3.5" />
-                      <span>ARCHIVE</span>
-                    </button>
-                  )}
-                </div>
-              </div>
-            );
-          })}
-
-        {applications.length === 0 && (
-          <div className="text-center py-12 text-slate-500 font-mono text-xs">
-            No membership applications submitted yet.
-          </div>
-        )}
-      </div>
-    </div>
+      }
+    >
+      <DexQaTab
+        isLocked={isAdminDestructiveLocked}
+        onShowToast={onShowToast}
+        onPermissionError={handleDexQaPermissionError}
+      />
+    </Suspense>
   )
 }
 
@@ -2564,7 +2511,7 @@ export default function AdminPortal({ isOpen = true, onClose, onShowToast, stand
 }
 
             {/* Discreet Collapsible Maintenance & Factory Seed (Advanced) */}
-            <div className="mt-8 pt-4 border-t border-white/[0.08]">
+            <div className="mt-10 pt-4 border-t border-white/[0.06]">
               <button
                 type="button"
                 aria-expanded={maintenanceOpen}
@@ -2572,18 +2519,18 @@ export default function AdminPortal({ isOpen = true, onClose, onShowToast, stand
                   cyberAudio.playClick();
                   setMaintenanceOpen((prev) => !prev);
                 }}
-                className="text-[11px] font-mono text-slate-400 hover:text-amber-200 flex items-center gap-2 cursor-pointer"
+                className="text-xs text-[#766e88] hover:text-[#d9b85b] flex items-center gap-2 cursor-pointer transition-colors"
               >
-                <Settings className="w-3.5 h-3.5 text-slate-500" aria-hidden="true" />
-                <span>Maintenance &amp; Factory Seed (Advanced)</span>
+                <Settings className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>Maintenance &amp; factory seed</span>
               </button>
 
               {maintenanceOpen && (
-                <div className="mt-3 p-4 rounded-2xl bg-white/[0.02] border border-amber-500/25 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs font-mono">
-                  <div className="space-y-1 text-slate-300">
-                    <div className="font-bold text-amber-200">Public Collection Factory Seed</div>
-                    <p className="text-[11px] text-slate-400">
-                      Safely add missing default items to Articles, Officers, Frames, or Committees. Never touches <code>events</code>, <code>checkins</code>, <code>applications</code>, or <code>site_config</code>.
+                <div className="mt-3 p-4 rounded-xl bg-[#110b1c] border border-white/[0.08] flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
+                  <div className="space-y-1 text-[#a8a0b8]">
+                    <div className="font-semibold text-[#d9b85b]">Public collection factory seed</div>
+                    <p className="text-xs text-[#766e88]">
+                      Safely add missing default items to Articles, Officers, Frames, or Committees. Never touches <code className="admin-mono text-[#a8a0b8]">events</code>, <code className="admin-mono text-[#a8a0b8]">checkins</code>, <code className="admin-mono text-[#a8a0b8]">applications</code>, or <code className="admin-mono text-[#a8a0b8]">site_config</code>.
                     </p>
                   </div>
                   <button
@@ -2595,9 +2542,9 @@ export default function AdminPortal({ isOpen = true, onClose, onShowToast, stand
                       setOverwritePublicCollections(false);
                       setSeedModalOpen(true);
                     }}
-                    className="min-h-[38px] px-4 py-1.5 rounded-xl bg-amber-500/15 hover:bg-amber-500/25 border border-amber-400/40 text-amber-200 font-bold shrink-0 cursor-pointer disabled:opacity-40"
+                    className="h-9 px-3.5 rounded-lg bg-white/[0.04] hover:bg-white/[0.08] border border-white/[0.1] text-[#e5c870] font-medium shrink-0 cursor-pointer disabled:opacity-40"
                   >
-                    Open Factory Seed Options...
+                    Open seed options
                   </button>
                 </div>
               )}
@@ -2611,7 +2558,7 @@ export default function AdminPortal({ isOpen = true, onClose, onShowToast, stand
   );
 
   const sharedConfirmModals = (
-    <>
+    <div className="admin-modal">
       {/* Frame Delete Confirmation Modal */}
       <ModalPortal
         isOpen={Boolean(frameToDelete)}
@@ -2619,35 +2566,35 @@ export default function AdminPortal({ isOpen = true, onClose, onShowToast, stand
         ariaLabelledBy="delete-frame-modal-title"
       >
         {frameToDelete && (
-          <div className="w-full max-w-md rounded-2xl bg-[#110a1f]/95 border border-rose-500/30 p-5 sm:p-6 shadow-2xl space-y-4">
-            <h4 id="delete-frame-modal-title" className="font-mono text-sm font-bold text-white flex items-center gap-2">
-              <Trash2 className="w-4 h-4 text-rose-400 shrink-0" aria-hidden="true" />
-              <span>REMOVE EVENT FRAME?</span>
+          <div className="admin-modal-card w-full max-w-md p-5 sm:p-6 space-y-4">
+            <h4 id="delete-frame-modal-title" className="text-sm font-semibold text-[#f3f1f7] flex items-center gap-2">
+              <Trash2 className="w-4 h-4 text-rose-400/90 shrink-0" aria-hidden="true" />
+              <span>Remove event frame?</span>
             </h4>
-            <p className="text-xs font-sans text-slate-300 leading-relaxed">
-              Deleting <strong className="text-white">{frameToDelete.title}</strong> removes it from the CODX website right away.
+            <p className="text-xs text-[#a8a0b8] leading-relaxed">
+              Deleting <strong className="text-[#f3f1f7]">{frameToDelete.title}</strong> removes it from the CODX website right away.
             </p>
             {(frameToDelete.public_id || String(frameToDelete.overlayUrl || '').includes('res.cloudinary.com')) && (
-              <p className="text-[11px] font-mono text-amber-300/90 bg-amber-500/10 border border-amber-500/25 rounded-xl p-3 leading-relaxed">
+              <p className="text-xs text-amber-200/85 bg-amber-500/[0.06] border border-amber-400/20 rounded-lg p-3 leading-relaxed">
                 Note: Unsigned browser uploads cannot destroy remote assets. You can delete the old image file manually inside your Cloudinary Media Library if desired.
               </p>
             )}
-            <div className="flex items-center justify-end gap-2.5 pt-1">
+            <div className="flex items-center justify-end gap-2 pt-1">
               <button
                 type="button"
                 disabled={isDeletingFrame}
                 onClick={() => setFrameToDelete(null)}
-                className="min-h-[40px] px-4 py-2 rounded-xl bg-white/[0.05] hover:bg-white/[0.1] border border-white/10 text-xs font-mono text-slate-300 cursor-pointer"
+                className="h-9 px-3.5 rounded-lg bg-white/[0.03] hover:bg-white/[0.07] border border-white/[0.1] text-xs font-medium text-[#e8e4f0] cursor-pointer"
               >
-                CANCEL
+                Cancel
               </button>
               <button
                 type="button"
                 disabled={isDeletingFrame || Boolean(protectedSyncError)}
                 onClick={confirmDeleteFrame}
-                className="min-h-[40px] px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-mono font-bold cursor-pointer disabled:opacity-50"
+                className="h-9 px-3.5 rounded-lg bg-rose-600/90 hover:bg-rose-500 text-white text-xs font-medium cursor-pointer disabled:opacity-50"
               >
-                {isDeletingFrame ? 'REMOVING...' : 'DELETE FROM SITE'}
+                {isDeletingFrame ? 'Removing...' : 'Delete from site'}
               </button>
             </div>
           </div>
@@ -2661,41 +2608,41 @@ export default function AdminPortal({ isOpen = true, onClose, onShowToast, stand
         ariaLabelledBy="delete-item-modal-title"
       >
         {itemToDelete && (
-          <div className="w-full max-w-md rounded-2xl bg-[#110a1f]/95 border border-rose-500/35 p-5 sm:p-6 shadow-2xl space-y-4 font-mono">
-            <h4 id="delete-item-modal-title" className="text-sm font-bold text-white flex items-center gap-2">
-              <Trash2 className="w-4 h-4 text-rose-400 shrink-0" aria-hidden="true" />
+          <div className="admin-modal-card w-full max-w-md p-5 sm:p-6 space-y-4">
+            <h4 id="delete-item-modal-title" className="text-sm font-semibold text-[#f3f1f7] flex items-center gap-2">
+              <Trash2 className="w-4 h-4 text-rose-400/90 shrink-0" aria-hidden="true" />
               <span>
                 {itemToDelete.kind === 'article'
-                  ? 'DELETE ARTICLE / EVENT?'
+                  ? 'Delete article / event?'
                   : itemToDelete.kind === 'member'
-                    ? 'REMOVE OFFICER PROFILE?'
-                    : 'DELETE COMMITTEE TRACK?'}
+                    ? 'Remove officer profile?'
+                    : 'Delete committee track?'}
               </span>
             </h4>
-            <p className="text-xs font-sans text-slate-300 leading-relaxed">
-              This removes <strong className="text-white">{itemToDelete.title}</strong> from the live website immediately.
+            <p className="text-xs text-[#a8a0b8] leading-relaxed">
+              This removes <strong className="text-[#f3f1f7]">{itemToDelete.title}</strong> from the live website immediately.
             </p>
             {itemToDelete.cloudinaryNote && (
-              <p className="text-[11px] text-amber-300/90 bg-amber-500/10 border border-amber-500/25 rounded-xl p-3 leading-relaxed">
+              <p className="text-xs text-amber-200/85 bg-amber-500/[0.06] border border-amber-400/20 rounded-lg p-3 leading-relaxed">
                 Note: Any old uploaded image file can be cleaned up manually in your Cloudinary Media Library if desired.
               </p>
             )}
-            <div className="flex items-center justify-end gap-2.5 pt-1">
+            <div className="flex items-center justify-end gap-2 pt-1">
               <button
                 type="button"
                 disabled={isDeletingItem}
                 onClick={() => setItemToDelete(null)}
-                className="min-h-[40px] px-4 py-2 rounded-xl bg-white/[0.05] hover:bg-white/[0.1] border border-white/10 text-xs text-slate-300 cursor-pointer"
+                className="h-9 px-3.5 rounded-lg bg-white/[0.03] hover:bg-white/[0.07] border border-white/[0.1] text-xs font-medium text-[#e8e4f0] cursor-pointer"
               >
-                CANCEL
+                Cancel
               </button>
               <button
                 type="button"
                 disabled={isDeletingItem || Boolean(protectedSyncError)}
                 onClick={confirmDeleteItem}
-                className="min-h-[40px] px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold cursor-pointer disabled:opacity-50"
+                className="h-9 px-3.5 rounded-lg bg-rose-600/90 hover:bg-rose-500 text-white text-xs font-medium cursor-pointer disabled:opacity-50"
               >
-                {isDeletingItem ? 'REMOVING...' : 'CONFIRM DELETE'}
+                {isDeletingItem ? 'Removing...' : 'Confirm delete'}
               </button>
             </div>
           </div>
@@ -2708,33 +2655,33 @@ export default function AdminPortal({ isOpen = true, onClose, onShowToast, stand
         onClose={() => { if (!isSeedingFactory) setSeedModalOpen(false); }}
         ariaLabelledBy="factory-seed-modal-title"
       >
-        <div className="w-full max-w-md rounded-2xl bg-[#110a1f]/95 border border-amber-400/40 p-5 sm:p-6 shadow-2xl space-y-4 font-mono">
+        <div className="admin-modal-card w-full max-w-md p-5 sm:p-6 space-y-4">
           <div className="flex items-start justify-between gap-2">
-            <h4 id="factory-seed-modal-title" className="text-sm font-bold text-white flex items-center gap-2">
-              <Database className="w-4 h-4 text-[#FFD700] shrink-0" aria-hidden="true" />
-              <span>MAINTENANCE: FACTORY SEED</span>
+            <h4 id="factory-seed-modal-title" className="text-sm font-semibold text-[#f3f1f7] flex items-center gap-2">
+              <Database className="w-4 h-4 text-[#d9b85b] shrink-0" aria-hidden="true" />
+              <span>Maintenance: factory seed</span>
             </h4>
             <button
               type="button"
               disabled={isSeedingFactory}
               onClick={() => setSeedModalOpen(false)}
               aria-label="Close factory seed modal"
-              className="w-8 h-8 rounded-full bg-white/[0.05] border border-white/10 text-slate-400 hover:text-white flex items-center justify-center cursor-pointer"
+              className="w-7 h-7 rounded-md hover:bg-white/[0.07] text-[#a8a0b8] hover:text-[#f3f1f7] flex items-center justify-center cursor-pointer"
             >
               <X className="w-4 h-4" aria-hidden="true" />
             </button>
           </div>
 
-          <div className="p-3 rounded-xl bg-black/45 border border-white/10 text-[11px] text-slate-300 space-y-1.5 leading-relaxed">
+          <div className="p-3 rounded-lg bg-black/35 border border-white/[0.07] text-xs text-[#a8a0b8] space-y-1.5 leading-relaxed">
             <div>
-              Protected (NEVER touched): <code className="text-emerald-300">events</code>, <code className="text-emerald-300">checkins</code>, <code className="text-emerald-300">applications</code>, <code className="text-emerald-300">site_config</code>.
+              Protected (never touched): <code className="admin-mono text-emerald-300/90">events</code>, <code className="admin-mono text-emerald-300/90">checkins</code>, <code className="admin-mono text-emerald-300/90">applications</code>, <code className="admin-mono text-emerald-300/90">site_config</code>.
             </div>
             <div>
-              Default mode adds missing factory items only to <code>codx_articles</code>, <code>codx_officers</code>, <code>frames</code>, and <code>codx_committees</code> (0 deletes, 0 overwrites).
+              Default mode adds missing factory items only to <code className="admin-mono">codx_articles</code>, <code className="admin-mono">codx_officers</code>, <code className="admin-mono">frames</code>, and <code className="admin-mono">codx_committees</code> (0 deletes, 0 overwrites).
             </div>
           </div>
 
-          <label className="flex items-start gap-2.5 p-3 rounded-xl bg-rose-500/10 border border-rose-500/30 text-[11px] text-rose-200 cursor-pointer">
+          <label className="flex items-start gap-2.5 p-3 rounded-lg bg-rose-500/[0.06] border border-rose-500/20 text-xs text-rose-200/90 cursor-pointer">
             <input
               type="checkbox"
               checked={overwritePublicCollections}
@@ -2742,16 +2689,16 @@ export default function AdminPortal({ isOpen = true, onClose, onShowToast, stand
                 setOverwritePublicCollections(e.target.checked);
                 setSeedConfirmWord('');
               }}
-              className="mt-0.5"
+              className="mt-0.5 accent-rose-500"
             />
             <span>
-              <strong>Destructive Overwrite:</strong> Replace all existing docs in the 4 public display collections with factory defaults (leaves events, check-ins, applications, and site_config untouched).
+              <strong className="font-semibold text-rose-200">Destructive overwrite:</strong> Replace all existing docs in the 4 public display collections with factory defaults (leaves events, check-ins, applications, and site_config untouched).
             </span>
           </label>
 
           <div className="space-y-1.5 text-xs">
-            <label htmlFor="seed-confirm-word" className="text-slate-300 block">
-              Type <strong className="text-[#FFD700]">{requiredSeedWord}</strong> to enable:
+            <label htmlFor="seed-confirm-word" className="text-[#a8a0b8] block">
+              Type <strong className="admin-mono text-[#d9b85b]">{requiredSeedWord}</strong> to enable:
             </label>
             <input
               id="seed-confirm-word"
@@ -2763,45 +2710,45 @@ export default function AdminPortal({ isOpen = true, onClose, onShowToast, stand
                 if (e.key === 'Enter') e.preventDefault();
               }}
               placeholder={requiredSeedWord}
-              className="glass-input w-full px-3 py-2.5 rounded-xl min-h-[42px]"
+              className="glass-input admin-mono w-full px-3 py-2 h-10"
             />
           </div>
 
-          <div className="flex items-center justify-end gap-2.5 pt-1">
+          <div className="flex items-center justify-end gap-2 pt-1">
             <button
               type="button"
               disabled={isSeedingFactory}
               onClick={() => setSeedModalOpen(false)}
-              className="min-h-[40px] px-4 py-2 rounded-xl bg-white/[0.05] hover:bg-white/[0.1] border border-white/10 text-xs text-slate-300 cursor-pointer"
+              className="h-9 px-3.5 rounded-lg bg-white/[0.03] hover:bg-white/[0.07] border border-white/[0.1] text-xs font-medium text-[#e8e4f0] cursor-pointer"
             >
-              CANCEL
+              Cancel
             </button>
             <button
               type="button"
               disabled={isAdminDestructiveLocked || seedConfirmWord.trim().toUpperCase() !== requiredSeedWord}
               onClick={handleConfirmFactorySeed}
-              className={`min-h-[40px] px-4 py-2 rounded-xl text-xs font-bold cursor-pointer disabled:opacity-40 ${
+              className={`h-9 px-3.5 rounded-lg text-xs font-medium cursor-pointer disabled:opacity-40 ${
                 overwritePublicCollections
-                  ? 'bg-rose-600 hover:bg-rose-500 text-white'
-                  : 'bg-[#FFD700] hover:bg-[#ffe44d] text-[#0a0414]'
+                  ? 'bg-rose-600/90 hover:bg-rose-500 text-white'
+                  : 'bg-violet-600 hover:bg-violet-500 text-white'
               }`}
             >
               {isSeedingFactory
-                ? 'SEEDING...'
+                ? 'Seeding...'
                 : overwritePublicCollections
-                  ? 'OVERWRITE PUBLIC COLLECTIONS'
-                  : 'ADD MISSING ITEMS'}
+                  ? 'Overwrite public collections'
+                  : 'Add missing items'}
             </button>
           </div>
         </div>
       </ModalPortal>
-    </>
+    </div>
   );
 
 if (standalone) {
   return (
     <>
-      <div className="min-h-screen w-full px-3 sm:px-6 py-4 flex items-start justify-center">
+      <div className="min-h-screen w-full pb-10">
         {panelContent}
       </div>
       {sharedConfirmModals}

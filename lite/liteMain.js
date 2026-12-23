@@ -1,6 +1,7 @@
 import { firebaseData } from '../src/services/firebaseService';
 import { cyberAudio } from '../src/utils/audioSynth';
 import { renderPhotoInWindow } from '../src/utils/frameWindow';
+import { getActiveFrameCaption, copyCaptionText } from '../src/utils/frameCaption';
 import { APPLICATION_FORM_LINKS, copyTextWithFallback } from '../src/constants/applicationLinks';
 
 // Manifest-gated state mirrors (never seeded with hardcoded defaults)
@@ -498,6 +499,67 @@ const framesListEl = document.getElementById('pfp-lite-frames-list');
 const framesCountEl = document.getElementById('pfp-lite-frames-count');
 const framesCacheNoteEl = document.getElementById('pfp-lite-frames-cache-note');
 const pfpStatusEl = document.getElementById('pfp-lite-status');
+const captionCardEl = document.getElementById('pfp-lite-caption-card');
+const captionTextEl = document.getElementById('pfp-lite-caption-text');
+const captionCopyBtnEl = document.getElementById('pfp-lite-caption-copy-btn');
+const captionHintEl = document.getElementById('pfp-lite-caption-hint');
+let captionCopyResetTimer = null;
+
+function renderFrameCaptionCard() {
+  if (!captionCardEl || !captionTextEl || !captionCopyBtnEl) return;
+  const activeCaption = getActiveFrameCaption(selectedFrame);
+  if (!activeCaption) {
+    captionCardEl.hidden = true;
+    captionTextEl.textContent = '';
+    if (captionCopyResetTimer) {
+      clearTimeout(captionCopyResetTimer);
+      captionCopyResetTimer = null;
+    }
+    captionCopyBtnEl.textContent = 'Copy Caption';
+    captionCopyBtnEl.classList.remove('is-copied');
+    if (captionHintEl) captionHintEl.textContent = 'Ready to paste on social media';
+    return;
+  }
+
+  captionTextEl.textContent = activeCaption;
+  captionCardEl.hidden = false;
+  if (captionHintEl) captionHintEl.textContent = 'Ready to paste on social media';
+  captionCopyBtnEl.textContent = 'Copy Caption';
+  captionCopyBtnEl.classList.remove('is-copied');
+}
+
+if (captionCopyBtnEl) {
+  captionCopyBtnEl.addEventListener('click', async () => {
+    const activeCaption = getActiveFrameCaption(selectedFrame);
+    if (!activeCaption) return;
+    cyberAudio.playClick();
+    const ok = await copyCaptionText(activeCaption);
+    if (captionCopyResetTimer) clearTimeout(captionCopyResetTimer);
+    if (ok) {
+      captionCopyBtnEl.textContent = 'Copied!';
+      captionCopyBtnEl.classList.add('is-copied');
+      if (captionHintEl) captionHintEl.textContent = 'Caption copied to clipboard!';
+      showToast('Caption copied!');
+      captionCopyResetTimer = setTimeout(() => {
+        captionCopyBtnEl.textContent = 'Copy Caption';
+        captionCopyBtnEl.classList.remove('is-copied');
+        if (captionHintEl) captionHintEl.textContent = 'Ready to paste on social media';
+      }, 2000);
+    } else {
+      try {
+        if (captionTextEl && window.getSelection) {
+          const range = document.createRange();
+          range.selectNodeContents(captionTextEl);
+          const sel = window.getSelection();
+          sel.removeAllRanges();
+          sel.addRange(range);
+        }
+      } catch {}
+      if (captionHintEl) captionHintEl.textContent = 'Tap and hold the caption to copy';
+      showToast('Tap and hold the caption to copy');
+    }
+  });
+}
 
 let selectedFrame = null;
 let userImage = null;
@@ -733,6 +795,7 @@ function renderFramesList() {
       cyberAudio.playClick();
       selectedFrame = frame;
       renderFramesList();
+      renderFrameCaptionCard();
       loadSelectedFrameOverlay();
     });
 
@@ -1176,11 +1239,15 @@ firebaseData.subscribePublicCollection(
   (state) => {
     framesView = state;
     const list = state.items || [];
-    if (!selectedFrame || !list.some((f) => f.id === selectedFrame.id)) {
+    const existingMatch = selectedFrame ? list.find((f) => f.id === selectedFrame.id) : null;
+    if (!existingMatch) {
       selectedFrame = list[0] || null;
       loadSelectedFrameOverlay();
+    } else if (existingMatch !== selectedFrame) {
+      selectedFrame = existingMatch;
     }
     renderFramesList();
+    renderFrameCaptionCard();
     schedulePfpRender();
     syncOfflineBanner();
   },

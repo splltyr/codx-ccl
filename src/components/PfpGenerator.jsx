@@ -9,11 +9,13 @@ import {
   RotateCcw,
   ZoomIn,
   Move,
-  WifiOff
+  WifiOff,
+  Copy
 } from 'lucide-react';
 import { firebaseData } from '../services/firebaseService';
 import { cyberAudio } from '../utils/audioSynth';
 import { renderPhotoInWindow } from '../utils/frameWindow';
+import { getActiveFrameCaption, copyCaptionText } from '../utils/frameCaption';
 
 export default function PfpGenerator({ onShowToast }) {
   const [framesState, setFramesState] = useState({
@@ -29,14 +31,25 @@ export default function PfpGenerator({ onShowToast }) {
   const [zoom, setZoom] = useState(1);
   const [pan, setPan] = useState({ x: 0, y: 0 });
   const [isDragging, setIsDragging] = useState(false);
+  const [captionExpanded, setCaptionExpanded] = useState(false);
+  const [copyState, setCopyState] = useState('idle'); // 'idle' | 'copied' | 'fallback'
 
   const sectionRef = useRef(null);
   const canvasRef = useRef(null);
   const fileInputRef = useRef(null);
+  const captionTextRef = useRef(null);
+  const copyResetTimerRef = useRef(null);
   const isDraggingRef = useRef(false);
   const lastPointerRef = useRef({ x: 0, y: 0 });
 
   const frames = framesState.items;
+  const activeCaption = getActiveFrameCaption(selectedFrame);
+
+  useEffect(() => {
+    return () => {
+      if (copyResetTimerRef.current) clearTimeout(copyResetTimerRef.current);
+    };
+  }, []);
 
   // Lazy-load frames ONLY when user scrolls near #pfp-forge or opens/clicks into it
   useEffect(() => {
@@ -53,8 +66,8 @@ export default function PfpGenerator({ onShowToast }) {
         });
         setSelectedFrame((prev) => {
           if (list.length === 0) return null;
-          if (!prev || !list.some((f) => f.id === prev.id)) return list[0];
-          return prev;
+          const fresh = prev ? list.find((f) => f.id === prev.id) : null;
+          return fresh || list[0];
         });
       },
       { autoFetch: false }
@@ -400,6 +413,34 @@ export default function PfpGenerator({ onShowToast }) {
     }
   };
 
+  const handleCopyCaption = async () => {
+    if (!activeCaption) return;
+    cyberAudio.playClick();
+    const ok = await copyCaptionText(activeCaption);
+    if (copyResetTimerRef.current) clearTimeout(copyResetTimerRef.current);
+    if (ok) {
+      setCopyState('copied');
+      if (onShowToast) onShowToast('Caption copied to clipboard!');
+      copyResetTimerRef.current = setTimeout(() => setCopyState('idle'), 2000);
+    } else {
+      setCopyState('fallback');
+      try {
+        const el = captionTextRef.current;
+        if (el && typeof window !== 'undefined' && window.getSelection) {
+          const range = document.createRange();
+          range.selectNodeContents(el);
+          const sel = window.getSelection();
+          sel.removeAllRanges();
+          sel.addRange(range);
+        }
+      } catch {
+        // ignore selection failure
+      }
+      if (onShowToast) onShowToast('Tap and hold the caption to copy.');
+      copyResetTimerRef.current = setTimeout(() => setCopyState('idle'), 3500);
+    }
+  };
+
   return (
     <section ref={sectionRef} id="pfp-forge" className="relative py-28 z-10 border-t border-white/[0.06] overflow-x-clip">
       <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
@@ -613,6 +654,14 @@ export default function PfpGenerator({ onShowToast }) {
                         key={frame.id || idx}
                         onClick={() => {
                           cyberAudio.playClick();
+                          if (selectedFrame?.id !== frame.id) {
+                            setCaptionExpanded(false);
+                            setCopyState('idle');
+                            if (copyResetTimerRef.current) {
+                              clearTimeout(copyResetTimerRef.current);
+                              copyResetTimerRef.current = null;
+                            }
+                          }
                           setSelectedFrame(frame);
                         }}
                         role="radio"
@@ -665,6 +714,64 @@ export default function PfpGenerator({ onShowToast }) {
                   Exports a high-resolution PNG with transparent frame.
                 </p>
               </div>
+
+              {/* Optional Suggested Caption Card (only shown when selected frame has active caption) */}
+              {activeCaption && (
+                <div className="p-4 rounded-2xl bg-[#120726]/75 border border-[#FFD700]/30 space-y-2.5 min-w-0">
+                  <div className="flex items-center justify-between gap-2 min-w-0">
+                    <span className="text-[11px] font-mono font-bold text-[#FFD700] tracking-wider uppercase truncate">
+                      Suggested Caption
+                    </span>
+                    <button
+                      type="button"
+                      onClick={handleCopyCaption}
+                      className={`min-h-[34px] px-3 py-1 rounded-lg font-mono text-[11px] font-bold flex items-center gap-1.5 border shrink-0 transition-all cursor-pointer active:scale-95 ${
+                        copyState === 'copied'
+                          ? 'bg-emerald-500/20 border-emerald-400/50 text-emerald-300'
+                          : 'bg-[#FFD700]/15 hover:bg-[#FFD700]/25 border-[#FFD700]/45 text-[#FFD700]'
+                      }`}
+                    >
+                      {copyState === 'copied' ? (
+                        <>
+                          <Check className="w-3.5 h-3.5" aria-hidden="true" />
+                          <span>Copied!</span>
+                        </>
+                      ) : (
+                        <>
+                          <Copy className="w-3.5 h-3.5" aria-hidden="true" />
+                          <span>Copy Caption</span>
+                        </>
+                      )}
+                    </button>
+                  </div>
+
+                  <div
+                    ref={captionTextRef}
+                    className={`text-xs text-slate-200 leading-relaxed whitespace-pre-wrap break-words min-w-0 select-text pr-1 ${
+                      captionExpanded ? 'max-h-[420px] overflow-y-auto' : 'max-h-36 overflow-y-auto'
+                    }`}
+                  >
+                    {activeCaption}
+                  </div>
+
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-[10px] font-mono">
+                    {copyState === 'fallback' ? (
+                      <span className="text-amber-300">Tap and hold the caption to copy</span>
+                    ) : (
+                      <span className="text-slate-400">Ready to paste on Facebook, Instagram, or X</span>
+                    )}
+                    {activeCaption.length > 240 && (
+                      <button
+                        type="button"
+                        onClick={() => setCaptionExpanded((prev) => !prev)}
+                        className="text-[#c4b5fd] hover:text-[#FFD700] underline cursor-pointer"
+                      >
+                        {captionExpanded ? 'Show less' : 'Show more'}
+                      </button>
+                    )}
+                  </div>
+                </div>
+              )}
 
             </div>
           </motion.div>
