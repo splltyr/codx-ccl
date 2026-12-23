@@ -64,118 +64,154 @@ function drawWrappedText(ctx, text, x, y, maxWidth, lineHeight, maxLines = 2) {
 
 async function renderStandalonePassCanvas(canvas, attendee, eventTitle) {
   const width = 640;
-  const height = 860;
+  const height = 880;
   canvas.width = width;
   canvas.height = height;
   const ctx = canvas.getContext('2d');
   if (!ctx) return '';
 
   const qrString = buildEventPassPayload(attendee);
+  const sans = 'system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
+  const mono = 'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace';
 
-  ctx.fillStyle = '#0a0414';
+  // Flat matte obsidian-plum backdrop
+  ctx.fillStyle = '#090510';
   ctx.fillRect(0, 0, width, height);
 
-  const topGlow = ctx.createRadialGradient(width / 2, 120, 20, width / 2, 120, 340);
-  topGlow.addColorStop(0, 'rgba(109, 40, 217, 0.35)');
-  topGlow.addColorStop(1, 'rgba(10, 4, 20, 0)');
-  ctx.fillStyle = topGlow;
-  ctx.fillRect(0, 0, width, 440);
-
-  drawRoundedRect(ctx, 20, 20, width - 40, height - 40, 28);
-  ctx.fillStyle = '#110722';
-  ctx.fill();
-  ctx.lineWidth = 3;
-  ctx.strokeStyle = '#FFD700';
-  ctx.stroke();
-
-  drawRoundedRect(ctx, 32, 32, width - 64, height - 64, 20);
-  ctx.lineWidth = 1;
-  ctx.strokeStyle = 'rgba(139, 92, 246, 0.45)';
-  ctx.stroke();
-
-  ctx.textAlign = 'center';
-  ctx.fillStyle = '#FFD700';
-  ctx.font = 'bold 14px ui-monospace, Menlo, Consolas, monospace';
-  ctx.fillText('CODX FEU DILIMAN  •  OFFICIAL EVENT PASS', width / 2, 74);
-
-  ctx.fillStyle = '#FFFFFF';
-  ctx.font = 'bold 26px system-ui, -apple-system, sans-serif';
-  const titleLines = drawWrappedText(ctx, eventTitle, width / 2, 120, width - 100, 34, 2);
-
-  ctx.fillStyle = '#C4B5FD';
-  ctx.font = '600 13px ui-monospace, Menlo, Consolas, monospace';
-  ctx.fillText('FEU DILIMAN CAMPUS', width / 2, titleLines > 1 ? 182 : 156);
-
-  const qrOffscreen = document.createElement('canvas');
-  await QRCode.toCanvas(qrOffscreen, qrString, {
-    width: 310,
-    margin: 2,
-    errorCorrectionLevel: 'M',
-    color: { dark: '#0a0414', light: '#FFFFFF' },
-  });
-
-  const qrBoxSize = 336;
-  const qrBoxX = (width - qrBoxSize) / 2;
-  const qrBoxY = 208;
-  drawRoundedRect(ctx, qrBoxX, qrBoxY, qrBoxSize, qrBoxSize, 20);
-  ctx.fillStyle = '#FFFFFF';
-  ctx.fill();
-  ctx.lineWidth = 4;
-  ctx.strokeStyle = '#FFD700';
-  ctx.stroke();
-
-  ctx.drawImage(qrOffscreen, (width - 310) / 2, qrBoxY + 13, 310, 310);
-
-  const infoX = 56;
-  const infoY = 572;
-  const infoW = width - 112;
-  const infoH = 210;
-  drawRoundedRect(ctx, infoX, infoY, infoW, infoH, 18);
-  ctx.fillStyle = '#070310';
+  // Main ticket card with single quiet hairline border
+  const cardX = 28;
+  const cardY = 28;
+  const cardW = width - 56;
+  const cardH = height - 56;
+  drawRoundedRect(ctx, cardX, cardY, cardW, cardH, 20);
+  ctx.fillStyle = '#110b1c';
   ctx.fill();
   ctx.lineWidth = 1.5;
-  ctx.strokeStyle = 'rgba(255, 215, 0, 0.35)';
-  ctx.stroke();
-
-  const roleLabel = (attendee.role || 'Attendee / Non-Member').toUpperCase();
-  ctx.fillStyle = '#6D28D9';
-  drawRoundedRect(ctx, width / 2 - 120, infoY - 14, 240, 28, 14);
-  ctx.fill();
-  ctx.strokeStyle = '#FFD700';
-  ctx.lineWidth = 1.5;
-  ctx.stroke();
-  ctx.fillStyle = '#FFD700';
-  ctx.font = 'bold 11px ui-monospace, Menlo, Consolas, monospace';
-  ctx.fillText(roleLabel, width / 2, infoY + 4);
-
-  ctx.fillStyle = '#FFFFFF';
-  ctx.font = 'bold 24px system-ui, -apple-system, sans-serif';
-  drawWrappedText(ctx, attendee.name, width / 2, infoY + 52, infoW - 36, 28, 1);
-
-  ctx.fillStyle = '#FFD700';
-  ctx.font = 'bold 22px ui-monospace, Menlo, Consolas, monospace';
-  ctx.fillText(attendee.studentId, width / 2, infoY + 94);
-
   ctx.strokeStyle = 'rgba(255, 255, 255, 0.1)';
+  ctx.stroke();
+
+  // Top header row (left wordmark, right quiet label)
+  const padX = 64;
+  ctx.textAlign = 'left';
+  ctx.fillStyle = '#f3f1f7';
+  ctx.font = `700 15px ${sans}`;
+  ctx.fillText('CODX', padX, 76);
+
+  ctx.fillStyle = '#d9b85b';
+  ctx.beginPath();
+  ctx.arc(padX + 52, 71, 3, 0, Math.PI * 2);
+  ctx.fill();
+
+  ctx.fillStyle = '#a8a0b8';
+  ctx.font = `500 14px ${sans}`;
+  ctx.fillText('FEU Diliman', padX + 64, 76);
+
+  ctx.textAlign = 'right';
+  ctx.fillStyle = '#766e88';
+  ctx.font = `500 13px ${sans}`;
+  ctx.fillText('Event Pass', width - padX, 76);
+
+  // Header hairline divider
+  ctx.strokeStyle = 'rgba(255, 255, 255, 0.07)';
   ctx.lineWidth = 1;
   ctx.beginPath();
-  ctx.moveTo(infoX + 28, infoY + 116);
-  ctx.lineTo(infoX + infoW - 28, infoY + 116);
+  ctx.moveTo(padX, 98);
+  ctx.lineTo(width - padX, 98);
   ctx.stroke();
 
-  ctx.fillStyle = '#A1A1AA';
-  ctx.font = '600 11px ui-monospace, Menlo, Consolas, monospace';
-  ctx.fillText('COURSE / PROGRAM', width * 0.31, infoY + 146);
-  ctx.fillText('SECTION', width * 0.69, infoY + 146);
+  // Event title (clean left-aligned sans-serif)
+  ctx.textAlign = 'left';
+  ctx.fillStyle = '#f3f1f7';
+  ctx.font = `600 28px ${sans}`;
+  const titleLines = drawWrappedText(ctx, eventTitle, padX, 138, width - padX * 2, 34, 2);
 
-  ctx.fillStyle = '#F8FAFC';
-  ctx.font = 'bold 19px ui-monospace, Menlo, Consolas, monospace';
-  ctx.fillText(attendee.course, width * 0.31, infoY + 178);
-  ctx.fillText(attendee.section, width * 0.69, infoY + 178);
+  ctx.fillStyle = '#766e88';
+  ctx.font = `500 14px ${sans}`;
+  ctx.fillText('FEU Diliman Campus', padX, titleLines > 1 ? 200 : 170);
 
-  ctx.fillStyle = '#94A3B8';
-  ctx.font = '500 12px ui-monospace, Menlo, Consolas, monospace';
-  ctx.fillText('PRESENT THIS QR CODE AT THE REGISTRATION TABLE', width / 2, height - 42);
+  // Crisp pure white QR plate (fast scanning, zero colored outline)
+  const qrSize = 284;
+  const qrOffscreen = document.createElement('canvas');
+  await QRCode.toCanvas(qrOffscreen, qrString, {
+    width: qrSize,
+    margin: 1,
+    errorCorrectionLevel: 'M',
+    color: { dark: '#090510', light: '#FFFFFF' },
+  });
+
+  const qrPlateSize = 316;
+  const qrPlateX = (width - qrPlateSize) / 2;
+  const qrPlateY = 224;
+  drawRoundedRect(ctx, qrPlateX, qrPlateY, qrPlateSize, qrPlateSize, 16);
+  ctx.fillStyle = '#FFFFFF';
+  ctx.fill();
+
+  ctx.drawImage(qrOffscreen, qrPlateX + 16, qrPlateY + 16, qrSize, qrSize);
+
+  // Subtle ticket perforation divider with edge notches
+  const perfY = 576;
+  ctx.save();
+  ctx.strokeStyle = 'rgba(255, 255, 255, 0.12)';
+  ctx.lineWidth = 1.2;
+  ctx.setLineDash([6, 6]);
+  ctx.beginPath();
+  ctx.moveTo(cardX + 20, perfY);
+  ctx.lineTo(cardX + cardW - 20, perfY);
+  ctx.stroke();
+  ctx.restore();
+
+  ctx.fillStyle = '#090510';
+  ctx.beginPath();
+  ctx.arc(cardX, perfY, 12, -Math.PI / 2, Math.PI / 2);
+  ctx.fill();
+  ctx.beginPath();
+  ctx.arc(cardX + cardW, perfY, 12, Math.PI / 2, (Math.PI * 3) / 2);
+  ctx.fill();
+
+  // Attendee info section (clean left-aligned architectural grid)
+  const roleLabel = attendee.role || 'Attendee / Non-Member';
+  ctx.fillStyle = '#d9b85b';
+  ctx.beginPath();
+  ctx.arc(padX + 4, 616, 3.5, 0, Math.PI * 2);
+  ctx.fill();
+
+  ctx.textAlign = 'left';
+  ctx.fillStyle = '#a8a0b8';
+  ctx.font = `500 13px ${sans}`;
+  ctx.fillText(roleLabel, padX + 15, 621);
+
+  ctx.fillStyle = '#f3f1f7';
+  ctx.font = `600 26px ${sans}`;
+  drawWrappedText(ctx, attendee.name, padX, 659, width - padX * 2, 30, 1);
+
+  ctx.fillStyle = '#d9b85b';
+  ctx.font = `600 21px ${mono}`;
+  ctx.fillText(attendee.studentId, padX, 694);
+
+  // Subtle horizontal rule before metadata columns
+  ctx.strokeStyle = 'rgba(255, 255, 255, 0.07)';
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  ctx.moveTo(padX, 718);
+  ctx.lineTo(width - padX, 718);
+  ctx.stroke();
+
+  const colRightX = width / 2 + 24;
+  ctx.fillStyle = '#766e88';
+  ctx.font = `500 12px ${sans}`;
+  ctx.fillText('Course', padX, 745);
+  ctx.fillText('Section', colRightX, 745);
+
+  ctx.fillStyle = '#f3f1f7';
+  ctx.font = `600 18px ${mono}`;
+  ctx.fillText(attendee.course, padX, 773);
+  ctx.fillText(attendee.section, colRightX, 773);
+
+  // Quiet bottom caption with generous breathing room inside card
+  ctx.fillStyle = '#766e88';
+  ctx.font = `500 12px ${sans}`;
+  ctx.textAlign = 'center';
+  ctx.fillText('Present this pass at check-in', width / 2, 818);
 
   return canvas.toDataURL('image/png');
 }
@@ -290,7 +326,7 @@ if (formEl) {
     isBusy = true;
     if (submitBtn) {
       submitBtn.disabled = true;
-      submitBtn.textContent = 'GENERATING PASS...';
+      submitBtn.textContent = 'Generating pass...';
     }
 
     try {
@@ -311,7 +347,7 @@ if (formEl) {
       isBusy = false;
       if (submitBtn) {
         submitBtn.disabled = false;
-        submitBtn.textContent = 'GENERATE MY QR PASS';
+        submitBtn.textContent = 'Generate pass';
       }
     }
   });

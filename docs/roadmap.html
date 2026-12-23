@@ -1,0 +1,550 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>CODX Website Roadmap</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap"
+      rel="stylesheet"
+    />
+    <style>
+      :root {
+        --bg: #0d0c10;
+        --box: #141319;
+        --node-bg: #191720;
+        --line: #343140;
+        --border: rgba(255, 255, 255, 0.1);
+        --border-node: rgba(255, 255, 255, 0.18);
+        --text: #eceaef;
+        --muted: #9893a3;
+        --dim: #6f6a7a;
+        --done: #52c496;
+        --next: #9b87f5;
+        --opt: #d4b464;
+        --later: #71717a;
+        --sans: 'Inter', system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+        --mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      }
+
+      * { box-sizing: border-box; }
+
+      html, body {
+        margin: 0;
+        padding: 0;
+        background: var(--bg);
+        color: var(--text);
+        font-family: var(--sans);
+        -webkit-font-smoothing: antialiased;
+        overflow-x: clip;
+      }
+
+      .page {
+        max-width: 1080px;
+        margin: 0 auto;
+        padding: 40px 24px 64px;
+      }
+
+      .header {
+        margin-bottom: 24px;
+      }
+
+      h1 {
+        margin: 0 0 6px;
+        font-size: 28px;
+        font-weight: 600;
+        letter-spacing: -0.02em;
+        color: var(--text);
+      }
+
+      .subtitle {
+        margin: 0 0 10px;
+        font-size: 14.5px;
+        color: var(--muted);
+      }
+
+      .meta {
+        font-size: 12.5px;
+        color: var(--dim);
+      }
+
+      .meta code {
+        font-family: var(--mono);
+        font-size: 11.5px;
+        color: var(--muted);
+      }
+
+      .toolbar {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+        margin-bottom: 36px;
+        padding-bottom: 18px;
+        border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+      }
+
+      .legend {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 8px 18px;
+        font-size: 12.5px;
+        color: var(--muted);
+      }
+
+      .legend-item {
+        display: inline-flex;
+        align-items: center;
+        gap: 7px;
+      }
+
+      .dot {
+        width: 7px;
+        height: 7px;
+        border-radius: 50%;
+        flex-shrink: 0;
+      }
+
+      .dot-done { background: var(--done); }
+      .dot-next { background: var(--next); }
+      .dot-opt { background: var(--opt); }
+      .dot-later { background: var(--later); }
+
+      .print-hint {
+        font-size: 12px;
+        color: var(--dim);
+      }
+
+      /* Flowchart */
+      .map {
+        position: relative;
+        width: 100%;
+      }
+
+      .connectors {
+        position: absolute;
+        inset: 0;
+        width: 100%;
+        height: 100%;
+        pointer-events: none;
+        z-index: 0;
+      }
+
+      .rows {
+        position: relative;
+        z-index: 1;
+        display: flex;
+        flex-direction: column;
+        gap: 48px;
+      }
+
+      .row {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) 268px minmax(0, 1fr);
+        align-items: center;
+        gap: 48px;
+      }
+
+      .col {
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+        min-width: 0;
+      }
+
+      .node-wrap {
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        gap: 8px;
+      }
+
+      .node {
+        width: 100%;
+        background: var(--node-bg);
+        border: 1px solid var(--border-node);
+        border-radius: 6px;
+        padding: 13px 16px;
+        text-align: center;
+      }
+
+      .node-label {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        font-size: 11px;
+        font-weight: 500;
+        color: var(--muted);
+        margin-bottom: 5px;
+      }
+
+      .node-title {
+        margin: 0 0 3px;
+        font-size: 15px;
+        font-weight: 600;
+        color: var(--text);
+      }
+
+      .node-date {
+        font-family: var(--mono);
+        font-size: 11px;
+        color: var(--dim);
+      }
+
+      .note-pill {
+        font-size: 11.5px;
+        color: var(--muted);
+        text-align: center;
+        padding: 3px 8px;
+        border: 1px solid rgba(255, 255, 255, 0.08);
+        border-radius: 5px;
+        background: var(--box);
+      }
+
+      .leaf {
+        width: 100%;
+        background: var(--box);
+        border: 1px solid var(--border);
+        border-radius: 6px;
+        padding: 9px 12px;
+        font-size: 13px;
+        line-height: 1.4;
+        color: var(--text);
+        word-break: break-word;
+      }
+
+      .leaf code {
+        font-family: var(--mono);
+        font-size: 11.5px;
+        color: var(--muted);
+      }
+
+      .sub {
+        display: block;
+        margin-top: 2px;
+        font-size: 11.5px;
+        color: var(--dim);
+      }
+
+      /* Mobile (< 820px) */
+      @media (max-width: 819px) {
+        .page { padding: 24px 16px 48px; }
+        .print-hint, .connectors { display: none; }
+        .map { padding-left: 16px; }
+        .map::before {
+          content: '';
+          position: absolute;
+          left: 4px;
+          top: 12px;
+          bottom: 12px;
+          width: 1px;
+          background: var(--line);
+        }
+        .rows { gap: 28px; }
+        .row { grid-template-columns: 1fr; gap: 8px; }
+        .node-wrap { order: 1; align-items: stretch; position: relative; }
+        .node-wrap::before {
+          content: '';
+          position: absolute;
+          left: -14.5px;
+          top: 22px;
+          width: 6px;
+          height: 6px;
+          border-radius: 50%;
+          background: var(--muted);
+        }
+        .col-left { order: 2; }
+        .col-right { order: 3; }
+        .node { text-align: left; }
+      }
+
+      /* Print to PDF */
+      @media print {
+        @page { margin: 0.4in; }
+        html, body {
+          background: #0d0c10 !important;
+          -webkit-print-color-adjust: exact;
+          print-color-adjust: exact;
+        }
+        .page { padding: 8px 4px; max-width: 100%; }
+        .print-hint { display: none; }
+        .row { break-inside: avoid; page-break-inside: avoid; }
+      }
+    </style>
+  </head>
+  <body>
+    <main class="page">
+      <header class="header">
+        <h1>CODX Website Roadmap</h1>
+        <p class="subtitle">What is already live on codx-fb513.web.app and what comes next.</p>
+        <div class="meta">
+          FEU Diliman &middot; Zon &amp; Joshua &middot; Updated <code>Dec 23, 2026</code> &middot; <code>v.2</code>
+        </div>
+      </header>
+
+      <div class="toolbar">
+        <div class="legend" aria-label="Status legend">
+          <span class="legend-item"><span class="dot dot-done"></span>Done</span>
+          <span class="legend-item"><span class="dot dot-next"></span>Next</span>
+          <span class="legend-item"><span class="dot dot-opt"></span>Optional</span>
+          <span class="legend-item"><span class="dot dot-later"></span>Later</span>
+        </div>
+        <span class="print-hint">Ctrl+P to save PDF</span>
+      </div>
+
+      <section class="map" id="map" aria-label="Roadmap flowchart">
+        <svg class="connectors" id="svg" aria-hidden="true"></svg>
+
+        <div class="rows">
+          <!-- 1 -->
+          <div class="row">
+            <div class="col col-left">
+              <div class="leaf" data-side="left">Initial site &amp; PFP maker</div>
+              <div class="leaf" data-side="left">Logo &amp; CCS programs</div>
+            </div>
+            <div class="node-wrap">
+              <div class="node" data-node="1">
+                <div class="node-label"><span class="dot dot-done"></span>Done</div>
+                <h2 class="node-title">Started</h2>
+                <div class="node-date">Oct - Nov 2026</div>
+              </div>
+            </div>
+            <div class="col col-right">
+              <div class="leaf" data-side="right">26-member officer list</div>
+              <div class="leaf" data-side="right">Scroll &amp; intro fixes</div>
+            </div>
+          </div>
+
+          <!-- 2 -->
+          <div class="row">
+            <div class="col col-left">
+              <div class="leaf" data-side="left">3D tree &amp; orbiting rocket</div>
+              <div class="leaf" data-side="left">Christmas music toggle</div>
+            </div>
+            <div class="node-wrap">
+              <div class="node" data-node="2">
+                <div class="node-label"><span class="dot dot-done"></span>Done</div>
+                <h2 class="node-title">Christmas &amp; Lite</h2>
+                <div class="node-date">Dec 12 - 17, 2026</div>
+              </div>
+            </div>
+            <div class="col col-right">
+              <div class="leaf" data-side="right">Lite version (<code>/lite</code>) for slower phones</div>
+              <div class="leaf" data-side="right">Articles, events &amp; FB post importer</div>
+            </div>
+          </div>
+
+          <!-- 3 -->
+          <div class="row">
+            <div class="col col-left">
+              <div class="leaf" data-side="left">QR pass page (<code>/pass</code>)</div>
+              <div class="leaf" data-side="left">Admin dashboard (<code>/admin</code>)</div>
+              <div class="leaf" data-side="left">Check-in, Check Out highlight &amp; Undo</div>
+              <div class="leaf" data-side="left">Safe Delete (Trash) &amp; Excel/CSV export</div>
+            </div>
+            <div class="node-wrap">
+              <div class="node" data-node="3">
+                <div class="node-label"><span class="dot dot-done"></span>Done</div>
+                <h2 class="node-title">v.2 Release</h2>
+                <div class="node-date">Dec 18 - 23, 2026</div>
+              </div>
+              <div class="note-pill">Free database, built for frames &amp; passes</div>
+            </div>
+            <div class="col col-right">
+              <div class="leaf" data-side="right">Cloudinary uploads &amp; frame cutouts</div>
+              <div class="leaf" data-side="right">Copyable captions per frame</div>
+              <div class="leaf" data-side="right">Dex Q&amp;A (editable in admin)</div>
+              <div class="leaf" data-side="right">Asteroids minigame</div>
+              <div class="leaf" data-side="right">Google Forms for Join</div>
+              <div class="leaf" data-side="right">Multi-tab login fix &amp; <code>v1</code>/<code>v2</code> backups</div>
+            </div>
+          </div>
+
+          <!-- 4 -->
+          <div class="row">
+            <div class="col col-left">
+              <div class="leaf" data-side="left">
+                Switch to turn off Christmas theme &amp; music
+                <span class="sub">Zon</span>
+              </div>
+            </div>
+            <div class="node-wrap">
+              <div class="node" data-node="4">
+                <div class="node-label"><span class="dot dot-next"></span>Next</div>
+                <h2 class="node-title">After Christmas</h2>
+                <div class="node-date">Early Jan 2027</div>
+              </div>
+            </div>
+            <div class="col col-right">
+              <div class="leaf" data-side="right">
+                Fix About width on <code>/lite</code> wide screens
+                <span class="sub">Joshua</span>
+              </div>
+              <div class="leaf" data-side="right">
+                2-device check-in test before next event
+                <span class="sub">Zon &amp; Joshua</span>
+              </div>
+            </div>
+          </div>
+
+          <!-- 5 -->
+          <div class="row">
+            <div class="col col-left">
+              <div class="leaf" data-side="left">
+                Live Google Sheets backup
+                <span class="sub">Code ready, just connect a Sheet</span>
+              </div>
+            </div>
+            <div class="node-wrap">
+              <div class="node" data-node="5">
+                <div class="node-label"><span class="dot dot-opt"></span>Optional</div>
+                <h2 class="node-title">Built-in Extras</h2>
+                <div class="node-date">Turn on anytime</div>
+              </div>
+            </div>
+            <div class="col col-right">
+              <div class="leaf" data-side="right">
+                Verified member/officer badges
+                <span class="sub">Optional check-in list</span>
+              </div>
+            </div>
+          </div>
+
+          <!-- 6 -->
+          <div class="row">
+            <div class="col col-left">
+              <div class="leaf" data-side="left">
+                FB / Messenger link preview image
+                <span class="sub">Joshua</span>
+              </div>
+              <div class="leaf" data-side="left">
+                Keyboard &amp; reduced-motion support
+                <span class="sub">Joshua &amp; Zon</span>
+              </div>
+              <div class="leaf" data-side="left">
+                Offline <code>/pass</code> even after closing tab
+                <span class="sub">Zon</span>
+              </div>
+            </div>
+            <div class="node-wrap">
+              <div class="node" data-node="6">
+                <div class="node-label"><span class="dot dot-later"></span>Later</div>
+                <h2 class="node-title">Later in 2027</h2>
+                <div class="node-date">When free</div>
+              </div>
+            </div>
+            <div class="col col-right">
+              <div class="leaf" data-side="right">
+                Delete unused files &amp; update notes
+                <span class="sub">Joshua</span>
+              </div>
+              <div class="leaf" data-side="right">
+                Separate logins per officer
+                <span class="sub">Zon</span>
+              </div>
+              <div class="leaf" data-side="right">
+                Automatic checks before deploys
+                <span class="sub">Zon</span>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <script>
+      (function () {
+        var map = document.getElementById('map');
+        var svg = document.getElementById('svg');
+        var NS = 'http://www.w3.org/2000/svg';
+
+        function mk(tag, attrs) {
+          var n = document.createElementNS(NS, tag);
+          for (var k in attrs) n.setAttribute(k, attrs[k]);
+          return n;
+        }
+
+        function draw() {
+          if (!map || !svg) return;
+          while (svg.firstChild) svg.removeChild(svg.firstChild);
+          if (window.innerWidth < 820) return;
+
+          var mr = map.getBoundingClientRect();
+          if (!mr.width || !mr.height) return;
+          svg.setAttribute('viewBox', '0 0 ' + mr.width + ' ' + mr.height);
+
+          // Straight vertical spine connecting center nodes
+          var nodes = map.querySelectorAll('[data-node]');
+          for (var i = 0; i < nodes.length - 1; i++) {
+            var a = nodes[i].getBoundingClientRect();
+            var b = nodes[i + 1].getBoundingClientRect();
+            var x = a.left - mr.left + a.width / 2;
+            var y1 = a.bottom - mr.top;
+            var sib = nodes[i].nextElementSibling;
+            if (sib && sib.classList.contains('note-pill')) {
+              y1 = sib.getBoundingClientRect().bottom - mr.top;
+            }
+            var y2 = b.top - mr.top;
+            if (y2 > y1) {
+              svg.appendChild(mk('line', {
+                x1: x, y1: y1, x2: x, y2: y2,
+                stroke: '#3f3b4d',
+                'stroke-width': '1.5'
+              }));
+            }
+          }
+
+          // Orthogonal dashed connectors (classic roadmap.sh style)
+          var rows = map.querySelectorAll('.row');
+          for (var r = 0; r < rows.length; r++) {
+            var row = rows[r];
+            var node = row.querySelector('[data-node]');
+            if (!node) continue;
+            var nr = node.getBoundingClientRect();
+            var nL = nr.left - mr.left;
+            var nR = nr.right - mr.left;
+            var nY = nr.top - mr.top + nr.height / 2;
+
+            var leaves = row.querySelectorAll('[data-side]');
+            for (var j = 0; j < leaves.length; j++) {
+              var lf = leaves[j];
+              var lr = lf.getBoundingClientRect();
+              var lY = lr.top - mr.top + lr.height / 2;
+              var side = lf.getAttribute('data-side');
+              var sx = side === 'left' ? nL : nR;
+              var ex = side === 'left' ? lr.right - mr.left : lr.left - mr.left;
+              var midX = Math.round((sx + ex) / 2);
+
+              var d = Math.abs(lY - nY) < 2
+                ? 'M ' + sx + ' ' + nY + ' L ' + ex + ' ' + nY
+                : 'M ' + sx + ' ' + nY + ' L ' + midX + ' ' + nY + ' L ' + midX + ' ' + lY + ' L ' + ex + ' ' + lY;
+
+              svg.appendChild(mk('path', {
+                d: d,
+                fill: 'none',
+                stroke: '#343140',
+                'stroke-width': '1.25',
+                'stroke-dasharray': '3 3'
+              }));
+            }
+          }
+        }
+
+        var t = null;
+        function schedule() {
+          if (t) cancelAnimationFrame(t);
+          t = requestAnimationFrame(draw);
+        }
+
+        window.addEventListener('resize', schedule);
+        window.addEventListener('beforeprint', draw);
+        if (document.fonts && document.fonts.ready) document.fonts.ready.then(schedule);
+        if (typeof ResizeObserver !== 'undefined') new ResizeObserver(schedule).observe(map);
+        schedule();
+      })();
+    </script>
+  </body>
+</html>
